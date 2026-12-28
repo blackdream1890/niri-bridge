@@ -18,6 +18,10 @@ Its upstream copyright and Apache-2.0/MIT licensing remain intact.
 The ring/BoringSSL assembly also embeds a public upstream authorship string.
 The reviewed attribution is recorded in [licenses/binary-attributions.json](licenses/binary-attributions.json); it is retained as upstream attribution, not treated as maintainer-private contact information.
 
+## Android companion
+
+The Android APK bundles the Kotlin standard library 2.5.0. The upstream Apache 2.0 license and notice are in `android/licenses/kotlin/` in the source archive and `assets/licenses/kotlin/` in the APK. Build dependencies and checksums are recorded in `android/toolchain.lock`. Android system tools and third-party input methods are supplied separately.
+
 ## System components
 
 Python, GTK, PyGObject, Cairo, OpenSSL, systemd, udev, libei, KDE Plasma/KWin and Niri are supplied by the

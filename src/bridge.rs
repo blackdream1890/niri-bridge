@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Two-device bridge coordinator. Keyboard data is never formatted for logs.
+//! Desktop and phone bridge coordinator. Keyboard data is never formatted for logs.
+mod waiting;
 use crate::{
     activity::{ActivityMonitor, ActivitySource},
     capture_probe::{self, Event, StreamContext, StreamEvent},
@@ -8,6 +9,7 @@ use crate::{
     geometry::{Boundary, Rect},
     input::StopReason,
     manager,
+    phone::Frame as PhoneFrame,
     pointer::Hybrid,
     protocol::{self, EdgePosition, InputEvent, Message},
     receiver::{InputSink, Receiver},
@@ -285,6 +287,7 @@ async fn run_async(mut config: Config) -> Result<()> {
     } else {
         (None, None)
     };
+    let mut phone = crate::phone::Hub::default();
     let mut last_error = String::new();
     loop {
         if ei.as_ref().is_some_and(|p| p.borrow_mut().poll().is_err()) {
@@ -330,7 +333,7 @@ async fn run_async(mut config: Config) -> Result<()> {
             s.reason = None;
             s.local_unlocked = true;
         });
-        let connected = async {
+        let attempt = || async {
             match &config.connection {
                 Connection::Listen { .. } => {
                     let (stream, _) = listener.as_ref().unwrap().accept().await?;
@@ -346,11 +349,45 @@ async fn run_async(mut config: Config) -> Result<()> {
                 }
             }
         };
-        let result = tokio::select! {_=&mut exit_signal=>return Ok(()),result=connected=>result};
+        let connected = async {
+            loop {
+                match attempt().await {
+                    Ok(stream) => return Ok(stream),
+                    Err(error) => {
+                        if !config
+                            .source_path
+                            .as_ref()
+                            .is_some_and(|p| p.with_file_name("phone.json").exists())
+                        {
+                            return Err(error);
+                        }
+                        control.update(|s| {
+                            s.connection = "problem".into();
+                            s.reason = Some(connection_error_code(&error).into());
+                        });
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                }
+            }
+        };
+        let result = tokio::select! {
+            _=&mut exit_signal=>return Ok(()),
+            result=waiting::wait(connected,&config,&mut activity,monitor.status.clone(),&control,ei.clone(),&mut phone)=>result
+        };
         let result = match result {
             Ok(mut stream) => {
                 let session = async {
-                    transport::hello(&mut stream).await?;
+                    let multi = stream.get_ref().1.alpn_protocol() == Some(transport::MULTI_ALPN);
+                    transport::hello_version(
+                        &mut stream,
+                        if multi {
+                            protocol::MULTI_VERSION
+                        } else {
+                            protocol::VERSION
+                        },
+                    )
+                    .await?;
+                    phone.connect(multi);
                     run_session(
                         stream,
                         &config,
@@ -358,6 +395,7 @@ async fn run_async(mut config: Config) -> Result<()> {
                         monitor.status.clone(),
                         &control,
                         ei.clone(),
+                        &mut phone,
                     )
                     .await
                 };
@@ -365,6 +403,7 @@ async fn run_async(mut config: Config) -> Result<()> {
             }
             Err(error) => Err(error),
         };
+        phone.reset();
         match result {
             Ok(true) => return Ok(()),
             Ok(false) => {}
@@ -593,6 +632,7 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     status: watch::Receiver<Status>,
     control: &control::Control,
     ei: Option<crate::pointer::SharedEi>,
+    phone: &mut crate::phone::Hub,
 ) -> Result<bool> {
     let outputs = desktop::outputs()?;
     let output = if outputs
@@ -607,7 +647,7 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             .context("No active output is available")?
     };
     let sink = Hybrid::connect_with_ei(&desktop::socket_path()?, &output, ei)?;
-    coordinate_with_control(stream, config, activity, status, sink, Some(control)).await
+    coordinate_hub(stream, config, activity, status, sink, Some(control), phone).await
 }
 
 /// Backend-independent coordinator, also exercised by isolated integration tests.
@@ -640,9 +680,34 @@ pub async fn coordinate_with_control<
     stream: S,
     config: &Config,
     activity: &mut A,
+    status: watch::Receiver<Status>,
+    sink: B,
+    control: Option<&control::Control>,
+) -> Result<bool> {
+    coordinate_hub(
+        stream,
+        config,
+        activity,
+        status,
+        sink,
+        control,
+        &mut Default::default(),
+    )
+    .await
+}
+
+async fn coordinate_hub<
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    A: ActivitySource,
+    B: InputSink,
+>(
+    stream: S,
+    config: &Config,
+    activity: &mut A,
     mut status: watch::Receiver<Status>,
     sink: B,
     control: Option<&control::Control>,
+    phone: &mut crate::phone::Hub,
 ) -> Result<bool> {
     let config = config.clone();
     validate_edges(&config.edges)?;
@@ -654,6 +719,10 @@ pub async fn coordinate_with_control<
     let local_touchpads = activity.prepare_touchpads()?;
     let physical_keyboard = activity.keyboard_state().is_some();
     let mut source_keys = BTreeSet::new();
+    let mut remote_pads = Vec::new();
+    let mut phone_entry: Option<(EdgeConfig, f64)> = None;
+    let mut phone_strip = false;
+    let mut deferred_rebuild = false;
     let (mut reader, mut writer) = tokio::io::split(stream);
     let (incoming_tx, mut incoming) = mpsc::channel(512);
     let reader_task = ReaderTask(tokio::spawn(async move {
@@ -695,7 +764,7 @@ pub async fn coordinate_with_control<
     send(
         &mut writer,
         &Message::Touchpads {
-            devices: local_touchpads,
+            devices: local_touchpads.clone(),
         },
     )
     .await?;
@@ -724,9 +793,36 @@ pub async fn coordinate_with_control<
     tokio::pin!(exit_signal);
     let outcome=async {
         loop {
+            let phone_change=phone.refresh(&config,&desktop,local_ready,peer_ready);
+            deferred_rebuild|=phone_change;
+            if deferred_rebuild && role.session().is_none() && !phone.busy(){
+                deferred_rebuild=false;
+                desktop_epoch=desktop_epoch.wrapping_add(1);
+            }
             let available_edges = active_edges(&desktop, peer_desktop.as_ref());
+            for frame in phone.drain(){send(&mut writer,&Message::Phone{frame}).await?;}
+            if phone.exited(){
+                // A phone exit is a new input session. Carry only the source's
+                // pointer lock across the hop, never a previous pressed state.
+                let back=phone.exit_to_peer();
+                if let Some(edge)=back && local_ready && peer_ready && capture.is_some()
+                    && pending_layout.is_none() && let Some(&fallback)=available_edges.first(){
+                    let session=next_session;
+                    next_session=next_session.checked_add(1).context("Session identifiers exhausted")?;
+                    send(&mut writer,&Message::Phone{frame:PhoneFrame::Land{session,edge}}).await?;
+                    source_keys.clear();
+                    role=Role::Sending{session,sequence:0,edge:fallback,fraction:0.5};
+                    phone_entry=None;
+                    activity.resnapshot_touchpads();
+                }else{
+                    stop_capture(&mut capture).await?;
+                    if let Some((e,f))=phone_entry.take() && local_ready && desktop.outputs.contains_key(&e.output){place(&mut receiver,&e,f)?;}
+                    rearm_at=Instant::now()+Duration::from_millis(180);
+                }
+            }
             let layout_ready = !available_edges.is_empty();
             if (!layout_ready && role.session().is_some()) || (capture.is_some() && capture_epoch != desktop_epoch) {
+                phone.stop();
                 if let Some(session) = role.session() {
                     receiver.end(session)?;
                     send(
@@ -746,7 +842,7 @@ pub async fn coordinate_with_control<
                 rearm_at=Instant::now()+Duration::from_millis(150);
             }
             if let Some(c)=control{c.update(|s|{
-                s.role=match role{Role::Local=>"local",Role::Sending{..}=>"sending",Role::Receiving{..}=>"receiving"}.into();
+                s.role=match role{Role::Local if phone.local()=>"phone",Role::Local if phone.incoming()=>"relaying_phone",Role::Local=>"local",Role::Sending{..}=>"sending",Role::Receiving{..}=>"receiving"}.into();
                 s.local_unlocked=local_ready;
                 s.reason=if !layout_ready&&peer_desktop.is_some(){
                     let missing_output=desktop.edges.iter().any(|edge|!desktop.outputs.contains_key(&edge.output))
@@ -756,18 +852,21 @@ pub async fn coordinate_with_control<
                 s.configuring=pending_layout.is_some();
                 s.capture_ready=capture.is_some()&&capture_armed;
             });}
-            for event in activity.route_touchpads(matches!(role,Role::Sending{..}))? {
+            for event in activity.route_touchpads(matches!(role,Role::Sending{..})||phone.local())? {
+                if phone.local(){phone.input(event);continue;}
                 if let Role::Sending{session,sequence,..}=&mut role {
                     send(&mut writer,&Message::Input{session:*session,sequence:*sequence,event}).await?;
                     *sequence=sequence.checked_add(1).context("Input sequence exhausted")?;
                 }
             }
-            if local_ready&&peer_ready&&layout_ready&&pending_layout.is_none()&&capture.is_none()&&Instant::now()>=rearm_at {
+            if local_ready&&((peer_ready&&layout_ready)||phone.entry().is_some())&&pending_layout.is_none()&&capture.is_none()&&Instant::now()>=rearm_at {
                 generation=generation.wrapping_add(1);
-                capture_edges=available_edges.clone();
+                capture_edges=if peer_ready {available_edges.clone()}else{Vec::new()};
                 capture_epoch=desktop_epoch;
                 capture_armed=false;
-                let edges=capture_edges.iter().map(|&index|config.edges[index].clone()).collect::<Vec<_>>();
+                let mut edges=capture_edges.iter().map(|&index|config.edges[index].clone()).collect::<Vec<_>>();
+                phone_strip=phone.entry().is_some();
+                if let Some(e)=phone.entry(){edges.push(e.clone());}
                 capture=Some(CaptureTask::start(&edges,generation,capture_tx.clone()));
             }
             tokio::select! {
@@ -785,6 +884,7 @@ pub async fn coordinate_with_control<
                     if let Some(command)=command {
                         match command.request {
                             control::Request::Release{..}=>{
+                                phone.stop();
                                 if let Some(session)=role.session(){receiver.end(session)?;send(&mut writer,&Message::End{session,exit:None}).await?;}
                                 stop_capture(&mut capture).await?;
                                 if let Role::Sending{edge,fraction,..}=role{place(&mut receiver,&config.edges[edge],fraction)?;}
@@ -792,6 +892,7 @@ pub async fn coordinate_with_control<
                                 let _=command.reply.send(Reply::success(serde_json::json!({})));
                             }
                             control::Request::ApplyLayout{layout,..}=>{
+                                phone.stop();
                                 let prepared=(||->Result<_>{
                                     ensure!(pending_layout.is_none(),"settings_busy");ensure!(local_ready&&peer_ready,"session_locked");layout.validate()?;
                                     let peer=peer_desktop.as_ref().context("peer_offline")?;ensure!(peer.revision==layout.peer_revision,"settings_conflict");
@@ -818,6 +919,7 @@ pub async fn coordinate_with_control<
                     receiver.local_lock(!local_ready)?;
                     send(&mut writer,&Message::LockState{locked:!local_ready}).await?;
                     if !local_ready {
+                        phone.stop();
                         activity.suspend();
                         if let Some(session)=role.session(){send(&mut writer,&Message::End{session,exit:None}).await?;}
                         role=Role::Local;stop_capture(&mut capture).await?;
@@ -826,7 +928,7 @@ pub async fn coordinate_with_control<
                 }
                 ready=async {
                     tokio::select!{
-                        result=activity.wait_input(),if local_ready&&peer_ready=>result,
+                        result=activity.wait_input(),if local_ready&&(peer_ready||phone.local())=>result,
                         _=timer.tick()=>Ok(()),
                     }
                 }=>{
@@ -837,7 +939,8 @@ pub async fn coordinate_with_control<
                         send(&mut writer,&Message::Layout{message:LayoutMessage::Abort{id:pending.id.clone()}}).await?;
                         if let Some(reply)=pending.reply.take(){let _=reply.send(Reply::failure("layout_unconfirmed"));}
                     }
-                    let physical=if local_ready&&peer_ready{activity.sample()?}else{false};
+                    let physical=if local_ready&&(peer_ready||phone.local()||phone.entry().is_some()){activity.sample()?}else{false};
+                    if physical&&phone.incoming(){phone.stop();}
                     let keyboard_events = activity.take_keyboard_events();
                     let touchpad_events = activity.take_touchpad_events();
                     if physical&&matches!(role,Role::Receiving{..}) {
@@ -846,6 +949,9 @@ pub async fn coordinate_with_control<
                         role=Role::Local;stop_capture(&mut capture).await?;rearm_at=Instant::now()+Duration::from_millis(150);
                         eprintln!("Physical input took back local control.");
                     }
+                    if phone.local() {
+                        for event in keyboard_events.into_iter().chain(touchpad_events){if phone.local(){phone.input(event);}}
+                    }else{
                     for event in keyboard_events {
                         if forward_keyboard(&mut role, &mut source_keys, &mut writer, event).await? {
                             if let Role::Sending{session,edge,fraction,..}=role {
@@ -863,8 +969,9 @@ pub async fn coordinate_with_control<
                             *sequence=sequence.checked_add(1).context("Input sequence exhausted")?;
                         }
                     }
+                    }
                     if capture.as_ref().is_some_and(CaptureTask::finished)&&capture_events.is_empty() {
-                        stop_capture(&mut capture).await?;
+                        phone.stop();stop_capture(&mut capture).await?;
                         if let Role::Sending{session,..}=role {send(&mut writer,&Message::End{session,exit:None}).await?;role=Role::Local;}
                         rearm_at=Instant::now()+Duration::from_millis(150);
                     }
@@ -879,6 +986,36 @@ pub async fn coordinate_with_control<
                     if event.generation!=generation||capture.is_none(){continue;}
                     match event.event {
                         Event::Started{edge,fraction}=>{
+                            if phone_strip && edge==capture_edges.len(){
+                                activity.sample()?;
+                                let held=activity.keyboard_state().unwrap_or_default();
+                                activity.take_keyboard_events();
+                                let entry=phone.entry().cloned();
+                                if local_ready && matches!(role,Role::Local) && held.is_empty() && pending_layout.is_none()
+                                    && let Some(entry)=entry && phone.start(next_session,&local_touchpads) {
+                                    next_session=next_session.checked_add(1).context("Session identifiers exhausted")?;
+                                    phone_entry=Some((entry,fraction));
+                                }else{
+                                    // A forwarded pointer hit this computer's phone strip.
+                                    // End the local virtual input first. Ask the original
+                                    // source to redirect, never recapture synthetic motion.
+                                    stop_capture(&mut capture).await?;
+                                    if let Role::Receiving{session}=role{
+                                        receiver.end(session)?;
+                                        if let Some(side)=phone.door() && local_ready && peer_ready && held.is_empty()
+                                            && let Some(entry)=phone.entry(){
+                                            place(&mut receiver,entry,fraction)?;
+                                            send(&mut writer,&Message::Phone{frame:PhoneFrame::Visit{session,edge:side}}).await?;
+                                        }else{
+                                            send(&mut writer,&Message::End{session,exit:None}).await?;
+                                        }
+                                        role=Role::Local;
+                                    }
+                                    rearm_at=Instant::now()+Duration::from_millis(200);
+                                }
+                                continue;
+                            }
+                            if phone.incoming(){phone.stop();}
                             let edge=*capture_edges.get(edge).context("Capture selected an unknown edge")?;
                             ensure!(available_edges.contains(&edge), "Capture edge is no longer available");
                             let selected=&config.edges[edge];
@@ -911,6 +1048,10 @@ pub async fn coordinate_with_control<
                         },
                         Event::Input(event_input)=>{
                             if physical_keyboard&&matches!(event_input,InputEvent::Key{..}) {continue;}
+                            if phone.local(){
+                                if event.captured_at.elapsed()<Duration::from_millis(200){phone.input(event_input);}else{phone.stop();}
+                                continue;
+                            }
                             if let Role::Sending{session,sequence,..}=&mut role {
                                 ensure!(event.captured_at.elapsed()<Duration::from_millis(200),"Input queue became too delayed; restoring local control");
                                 send(&mut writer,&Message::Input{session:*session,sequence:*sequence,event:event_input}).await?;
@@ -918,6 +1059,7 @@ pub async fn coordinate_with_control<
                             }
                         }
                         Event::Finished{reason}=>{
+                            if phone.local(){phone.stop();}
                             let previous=role;
                             if let Some(session)=previous.session() {
                                 receiver.end(session)?;
@@ -935,9 +1077,39 @@ pub async fn coordinate_with_control<
                 frame=incoming.recv()=>{
                     let (received_at,message)=frame.context("Paired connection closed or timed out")?;
                     match message {
+                        Message::Phone{frame}=>{
+                            ensure!(received_at.elapsed()<Duration::from_millis(200),"Delayed phone frame");
+                            let free=local_ready&&peer_ready&&pending_layout.is_none()&&matches!(role,Role::Local);
+                            match frame {
+                                PhoneFrame::Visit{session,edge}=>{
+                                    if let Role::Sending{session:current,edge:fallback,fraction,..}=role && current==session {
+                                        role=Role::Local;
+                                        if local_ready && peer_ready && pending_layout.is_none() && source_keys.is_empty()
+                                            && capture.is_some() && phone.start_from(next_session,&local_touchpads,Some(edge)){
+                                            next_session=next_session.checked_add(1).context("Session identifiers exhausted")?;
+                                            phone_entry=phone.entry().map(|e|(e.clone(),0.5));
+                                            activity.resnapshot_touchpads();
+                                        }else{
+                                            stop_capture(&mut capture).await?;
+                                            if local_ready{place(&mut receiver,&config.edges[fallback],fraction)?;}
+                                            rearm_at=Instant::now()+Duration::from_millis(180);
+                                        }
+                                    }
+                                }
+                                PhoneFrame::Land{session,edge}=>{
+                                    if free && !phone.busy() && phone.door()==Some(edge) && layout_ready
+                                        && let Some(e)=phone.entry() && !activity.sample()? && receiver.begin(session)?{
+                                        place(&mut receiver,e,0.5)?;
+                                        role=Role::Receiving{session};
+                                    }else{send(&mut writer,&Message::End{session,exit:None}).await?;}
+                                }
+                                _=>phone.receive(frame,free,&remote_pads)?,
+                            }
+                        }
                         Message::Desktop{info}=>{desktop_epoch=desktop_epoch.wrapping_add(1);peer_desktop=Some(info.clone());if let Some(c)=control{c.update(|s|s.peer=Some(info));}},
                         Message::Layout{message}=>match message {
                             LayoutMessage::Prepare{id,edges,revision}=>{
+                                phone.stop();
                                 let prepared=(||->Result<_>{ensure!(pending_layout.is_none(),"settings_busy");ensure!(local_ready&&peer_ready,"session_locked");manager::prepare_edges(config.source_path.as_ref().context("config_invalid")?,&revision,&edges)})();
                                 match prepared {
                                     Ok(prepared)=>{
@@ -988,15 +1160,18 @@ pub async fn coordinate_with_control<
                         },
                         Message::Touchpads{devices}=>{
                             ensure!(!peer_touchpads_configured,"Touchpad negotiation was repeated");
-                            receiver.configure_touchpads(&devices)?;peer_touchpads_configured=true;
+                            receiver.configure_touchpads(&devices)?;remote_pads=devices;peer_touchpads_configured=true;
                         }
                         Message::Hello{..}=>anyhow::bail!("Unexpected repeated protocol handshake"),
                         Message::Ping{nonce}=>send(&mut writer,&Message::Pong{nonce}).await?,
                         Message::Pong{nonce}=>{if let Some(sent)=pings.remove(&nonce)&&let Some(c)=control{c.update(|s|s.latency_ms=Some(sent.elapsed().as_secs_f64()*1000.));}},
                         Message::LockState{locked}=>{
                             ensure!(peer_touchpads_configured,"Touchpad negotiation is incomplete");
+                            if peer_ready==locked && role.session().is_none() && !phone.local(){desktop_epoch=desktop_epoch.wrapping_add(1);}
                             peer_ready = !locked;receiver.peer_lock(locked)?;if let Some(c)=control{c.update(|s|s.peer_unlocked=Some(peer_ready));}
                             if locked {
+                                if phone.local() && phone.direct(){continue}
+                                phone.stop();
                                 activity.suspend();
                                 if let Some(session)=role.session(){send(&mut writer,&Message::End{session,exit:None}).await?;}
                                 if let Role::Sending{edge,fraction,..}=role {stop_capture(&mut capture).await?;if local_ready{place(&mut receiver,&config.edges[edge],fraction)?;}}
@@ -1005,7 +1180,7 @@ pub async fn coordinate_with_control<
                         }
                         Message::Begin{session,entry}=>{
                             let edge=config.edges.iter().enumerate().find(|(index,edge)|edge.id==entry.edge_id&&available_edges.contains(index));
-                            if let Some((_,edge))=edge && matches!(role,Role::Local)&&local_ready&&peer_ready&&layout_ready&&pending_layout.is_none()&&!activity.sample()? {
+                            if let Some((_,edge))=edge && !phone.busy() && matches!(role,Role::Local)&&local_ready&&peer_ready&&layout_ready&&pending_layout.is_none()&&!activity.sample()? {
                                 ensure!(receiver.begin(session)?,"Receiver is busy");
                                 place(&mut receiver,edge,entry.fraction)?;
                                 role=Role::Receiving{session};eprintln!("The paired computer is controlling this desktop.");
@@ -1043,6 +1218,7 @@ pub async fn coordinate_with_control<
             }
         }
     }.await;
+    phone.reset();
     reader_task.0.abort();
     if let Some(control) = control {
         control.update(|state| state.capture_ready = false);

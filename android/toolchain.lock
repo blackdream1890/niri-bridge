@@ -1,0 +1,10 @@
+2037be378980d3ba9333e97955f3b2cde392aa124d04ca73ce2eee6657199297 https://repo.maven.apache.org/maven2/org/jetbrains/annotations/26.0.2-1/annotations-26.0.2-1.jar
+01af179347cbcd9c208b7f8171f7b21f6dd1d2f85bcd15e88caa51d5d7b86060 https://dl.google.com/android/repository/build-tools_r37_linux.zip
+68077e48da6fe8ebcaf03371eb7e0b0103e75256e8a37f57b60fd8e48d3e6b7a https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-build-tools-api/2.5.0/kotlin-build-tools-api-2.5.0.jar
+16f389272d6bfd2a02dde9b2f5b99048de8a55ffa03877accb45ec46fba15b81 https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-compiler-embeddable/2.5.0/kotlin-compiler-embeddable-2.5.0.jar
+68e7b6065b9270e64143b73156898182f9c167c4922ad921d5c1791872a52f8d https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-daemon-embeddable/2.5.0/kotlin-daemon-embeddable-2.5.0.jar
+ab765c9368e133d98b6de21f90c629248733b1a844147d0631321e4a79d8ca75 https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-reflect/2.5.0/kotlin-reflect-2.5.0.jar
+6163cdd7e635d01bf9f0329f9b4e7f67bb46454497c235e82d129fee470183a7 https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.5.0/kotlin-stdlib-2.5.0.jar
+d1d75aa01dffbb4d1c520e67e4c4e7f5f6174718e7cb4632412503f2f0e604fa https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.11.0/kotlinx-coroutines-core-jvm-1.11.0.jar
+840b23e827f96e64aea4c89a1194aac3dc5f6bad37edb231c5c795d890330e8d https://dl.google.com/android/repository/platform-37.0_r02.zip
+1b6a1ae2e088c7821256c71e1e5df7b0d0b1e4ed397bede779bfe116754895ac https://dl.google.com/dl/android/maven2/com/android/tools/r8/9.6.3/r8-9.6.3.jar

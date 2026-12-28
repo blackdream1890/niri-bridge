@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.0
+
+- Add an optional Android LAN receiver with pinned mutual TLS, foreground approval and lock-screen release.
+- Share a phone with the selected desktop peer. Show both entry spans on the desktop maps and route returns by the crossed phone edge, including when the physical mouse belongs to the other desktop.
+- Add saved phone layouts, Android keyboard and touchpad mappings, and a focused delivery test.
+- Support the phone’s own input method with an optional USB-activated local keyboard helper. Keep the cursor pointing up and left at every screen edge.
+- Discard stale reports during short Android window transitions and offer reconnection to trusted computers while the phone remains unlocked.
+
+### Toolchain and dependencies
+
+- Use Rust 1.101.0 for local and CI builds. The minimum supported Rust version remains 1.98.
+- Update Tokio to 1.53.5 and keep patch updates on the 1.53 LTS branch.
+- Update zbus to 6.9.0, serde_json to 1.0.157 and rustix to 1.1.7 to address RustSec advisories. Replace withdrawn versions of Serde and pin-project-lite and refresh the third-party notices.
+
 ## 1.0.0
 
 - First stable release for Ubuntu 26.04 on Linux x86_64, with physically accepted Niri sharing and saved-device use. KDE Plasma 6.6 Wayland retains earlier basic keyboard/pointer acceptance and isolated KWin/Portal coverage; its hardware scenarios were not revalidated in the 1.0 rollout.

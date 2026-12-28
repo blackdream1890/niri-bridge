@@ -25,7 +25,7 @@ def main():
     if args.decoration_layout:
         settings.set_property('gtk-decoration-layout', args.decoration_layout)
     args.output.mkdir(parents=True, exist_ok=True)
-    for name in ('overview', 'layout', 'pair', 'preferences'):
+    for name in ('overview', 'layout', 'phone', 'pair', 'preferences'):
         (args.output / (name + '.png')).unlink(missing_ok=True)
     model = FakeModel()
     model.data['version'] = tomllib.loads((Path(__file__).resolve().parent.parent / 'Cargo.toml').read_text())['package']['version']
@@ -47,7 +47,7 @@ def main():
         GLib.timeout_add(100, done)
         return False
     def done():
-        if all((args.output / (name + '.png')).is_file() for name in ('overview', 'layout', 'pair', 'preferences')):
+        if all((args.output / (name + '.png')).is_file() for name in ('overview', 'layout', 'phone', 'pair', 'preferences')):
             app.quit()
             return False
         return True

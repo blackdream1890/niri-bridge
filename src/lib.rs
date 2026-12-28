@@ -22,4 +22,7 @@ pub mod uinput;
 pub mod verify_input;
 
 pub mod ei;
+pub mod phone;
+mod phone_hid;
+mod phone_usb;
 pub mod portal;

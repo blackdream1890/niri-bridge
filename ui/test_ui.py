@@ -18,7 +18,8 @@ import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, Gdk, GLib
 from app import Application, Window
-from canvas import LayoutDraft, OPPOSITE
+from canvas import LayoutDraft, OPPOSITE, dock_phone, phone_drop, phone_links
+from phone import PairPhoneDialog, default_profile, read_private, save_document
 from model import Model, OperationError, endpoint, lan_peer_address, split_endpoint
 from i18n import _
 
@@ -178,6 +179,326 @@ class GeometryTests(unittest.TestCase):
             model.apply_layout(draft.request())
         self.assertEqual(result.exception.code, 'backend_update_required')
         self.assertEqual(model.rpc.call_count, 1)
+
+
+class PhoneTests(unittest.TestCase):
+    def test_phone_can_move_to_any_local_output_with_negative_coordinates(self):
+        display = fixture()['status']['peer']
+        screens = [dict(o, role='local', name=k) for k, o in display['outputs'].items()]
+        profile = default_profile('office', display)
+        for screen in screens:
+            for side in OPPOSITE:
+                with self.subTest(screen=screen['name'], side=side):
+                    p = dict(profile, edge=side, start=.40, end=.60)
+                    x, y = dock_phone(screen, p)
+                    result = phone_drop(screens, p, x + p['width'] / 2, y + p['height'] / 2)
+                    self.assertEqual(result['output'], screen['name'])
+                    self.assertEqual(result['edge'], side)
+                    self.assertTrue(0 <= result['start'] < result['end'] <= 1)
+
+    def test_private_profile_rejects_stale_and_symlink_targets(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'phone.json'
+            profile = default_profile('office', fixture()['status']['local'])
+            doc = dict(version=1, selected=profile['name'], enabled=True, profiles=[profile])
+            data = save_document(path, None, doc)
+            self.assertEqual(read_private(path), data)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(FileExistsError):
+                save_document(path, None, doc)
+            link = Path(folder) / 'link'
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                save_document(link, data, doc)
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                read_private(path)
+
+    def test_phone_presence_expires_and_ignores_invalid_status(self):
+        with tempfile.TemporaryDirectory() as folder:
+            model = Model(config=Path(folder) / 'config.toml')
+            model.control_path = str(Path(folder) / 'control.sock')
+            path = Path(folder) / 'phone.json'
+            path.write_text('{"status":"active"}')
+            self.assertEqual(model.phone_status()['status'], 'active')
+            os.utime(path, (0, 0))
+            self.assertEqual(model.phone_status(), {})
+            path.write_text('unfinished')
+            self.assertEqual(model.phone_status(), {})
+
+    def test_adb_is_opt_in(self):
+        model = Model(config=Path('/synthetic/config.toml'), binary='/synthetic/niri-bridge')
+        model.command = mock.Mock()
+        for method in ('usb', 'adb'):
+            model.pair_phone(method)
+            self.assertEqual(model.command.call_args.args[0],
+                             [model.binary, 'phone-pair', '--config', str(model.config)] + (['--adb'] if method == 'adb' else []))
+
+    def test_lan_pair_validates_host_and_fingerprint_before_writing(self):
+        model = Model(config=Path('/synthetic/config.toml'), binary='/synthetic/niri-bridge')
+        model.command = mock.Mock()
+        for host, pin in [('127.0.0.1', 'a' * 32), ('0.0.0.0', 'a' * 64), ('203.0.113.1', 'b' * 32),
+                          ('192.168.50.12', '0' * 31), ('192.168.50.12', 'z' * 64)]:
+            with self.assertRaises(OperationError):
+                model.pair_phone('lan', host, pin)
+        model.command.assert_not_called()
+        model.pair_phone('lan', '192.168.50.12', 'AB:cd ' * 8)
+        self.assertEqual(model.command.call_args.args[0],
+                         [model.binary, 'phone-pair', '--config', str(model.config), '--lan', '192.168.50.12',
+                          '--fingerprint', 'abcd' * 8])
+
+
+class PhoneWidgetTests(unittest.TestCase):
+    def setUp(self):
+        if not Gtk.init_check()[0]:
+            self.skipTest('A GTK display is required')
+        self.model = FakeModel()
+        with mock.patch('app.Window.setup_tray'):
+            self.window = Window(None, self.model)
+        pump(lambda: self.window.info is not None and not self.window.busy)
+        self.window.navigate('phone')
+        self.page = self.window.phone
+
+    def tearDown(self):
+        self.window.destroy()
+        self.model.directory.cleanup()
+
+    def test_live_phone_profile_reaches_all_three_canvases_without_losing_drafts(self):
+        page = self.page
+        profile = default_profile('desk', page.local)
+        doc = dict(version=1, enabled=False, selected='desk', profiles=[profile])
+        old = save_document(page.path, None, doc)
+        page.load()
+        self.assertIsNone(self.window.editor.phone)
+        doc['enabled'] = True
+        updated = save_document(page.path, old, doc)
+        self.window.update_status(self.model.poll())
+        for area in (self.window.editor, self.window.overview_canvas, page.canvas):
+            self.assertEqual(area.phone, profile)
+        page.spins['width'].set_value(415)
+        profile['width'] = 520
+        save_document(page.path, updated, doc)
+        self.window.update_status(self.model.poll())
+        self.assertEqual(page.current['width'], 415)
+        self.assertEqual(self.window.editor.phone['width'], 520)
+        self.assertEqual(page.revision, updated)
+        self.assertTrue(page.dirty)
+
+    def test_both_phone_paths_on_all_pages_and_expiration(self):
+        page = self.page
+        page.enabled.set_active(True)
+        page.side.set_active_id('right')
+        page.save.emit('clicked')
+        poll = self.model.poll()
+        peer = dict(output='DP-1', boundary=dict(edge='bottom', start=.7, end=.85))
+        poll['phone_status'] = dict(status='ready', peer_entry=peer)
+        self.window.update_status(poll)
+        for area in (self.window.editor, self.window.overview_canvas, page.canvas):
+            rects = area.draft.rectangles()
+            links = list(phone_links(rects, area.phone, area.peer_entry))
+            self.assertEqual([(r['name'], OPPOSITE[b['edge']]) for r, b in links],
+                             [('eDP-1', 'left'), ('DP-1', 'top')])
+            self.assertEqual(links[1][1]['start'], .7)
+        self.window.update_status(self.model.poll())
+        self.assertIsNone(self.window.editor.peer_entry)
+
+    def test_pair_dialog_defaults_to_lan_and_allows_ip_changes_without_replacing_pin(self):
+        previous = {'lan': '192.168.50.12', 'fingerprint': 'b' * 32}
+        dialog = PairPhoneDialog(self.window, 'a' * 64, previous)
+        try:
+            self.assertEqual(dialog.values(), ('lan', previous['lan'], previous['fingerprint']))
+            self.assertTrue(dialog.accept.get_sensitive())
+            dialog.host.set_text('0.0.0.0')
+            self.assertFalse(dialog.accept.get_sensitive())
+            dialog.host.set_text('10.1.2.3')
+            self.assertTrue(dialog.accept.get_sensitive())
+            self.assertEqual(dialog.values()[2], previous['fingerprint'])
+            dialog.pin.set_text('')
+            self.assertFalse(dialog.accept.get_sensitive())
+            dialog.method.set_active_id('usb')
+            self.assertTrue(dialog.accept.get_sensitive())
+            self.assertFalse(dialog.network.get_visible())
+            self.assertEqual(dialog.values(), ('usb', '', ''))
+            dialog.method.set_active_id('adb')
+            self.assertEqual(dialog.values(), ('adb', '', ''))
+        finally:
+            dialog.destroy()
+
+    def test_usb_saves_local_layout_without_touching_pc_settings(self):
+        p = self.page
+        self.assertFalse(p.path.exists())
+        self.assertFalse(p.enabled.get_active())
+        self.assertFalse(p.allow.get_active())
+        p.enabled.set_active(True)
+        p.side.set_active_id('top')
+        self.assertFalse(p.save.get_sensitive())
+        self.assertTrue(p.hint.get_text())
+        p.side.set_active_id('right')
+        p.spins['start'].set_value(20)
+        p.spins['end'].set_value(65)
+        p.spins['width'].set_value(432)
+        p.native.set_active(True)
+        p.save.emit('clicked')
+        data = json.loads(p.path.read_text())
+        self.assertEqual(data['profiles'][0]['start'], .2)
+        self.assertEqual(data['profiles'][0]['width'], 432)
+        self.assertTrue(data['profiles'][0]['native_buttons'])
+        self.assertEqual(data['profiles'][0]['peer_fingerprint'], '')
+        self.assertFalse(p.dirty)
+        self.assertEqual(self.model.actions, [])
+        self.assertFalse(self.model.config.exists())
+        status = self.model.poll()
+        status['status'] = None
+        self.window.update_status(status)
+        self.assertEqual(p.current['output'], 'eDP-1')
+        self.assertEqual(self.window.overview_canvas.phone, p.active)
+        self.assertEqual(self.window.editor.phone, p.active)
+
+    def test_profile_create_drag_save_switch_and_remove(self):
+        from types import SimpleNamespace
+        p = self.page
+        original = p.current['name']
+        def create(dialog):
+            dialog.get_content_area().get_children()[0].set_text('Travel')
+            return Gtk.ResponseType.ACCEPT
+        with mock.patch.object(Gtk.Dialog, 'run', create):
+            p.add.emit('clicked')
+        self.assertEqual(p.current['name'], 'Travel')
+        p.enabled.set_active(True)
+        area = p.canvas
+        pump(lambda: area.phone_hit is not None)
+        x, y, w, h, displays = area.phone_hit
+        output = next(r for r in displays if r['role'] == 'local')
+        scale, left, top = area.transform
+        self.assertTrue(area.press(area, SimpleNamespace(button=1, x=x+w/2, y=y+h/2)))
+        target = SimpleNamespace(x=left + (output['x'] - 300) * scale, y=top + (output['y'] + 600) * scale)
+        self.assertTrue(area.motion(area, target))
+        self.assertTrue(area.release(area, target))
+        self.assertEqual(p.current['edge'], 'left')
+        p.save.emit('clicked')
+        p.profiles.set_active_id(original)
+        self.assertFalse(p.allow.get_active())
+        self.assertNotEqual(p.current['edge'], 'left')
+        with mock.patch.object(self.window, 'confirm', return_value=True):
+            p.remove.emit('clicked')
+        self.assertEqual(p.current['name'], 'Travel')
+        p.save.emit('clicked')
+        self.assertEqual([e['name'] for e in json.loads(p.path.read_text())['profiles']], ['Travel'])
+        self.assertFalse(p.remove.get_sensitive())
+
+    def test_phone_recovery_hints_and_changing_pc_edge_conflict(self):
+        p = self.page
+        p.enabled.set_active(True)
+        p.save.emit('clicked')
+        poll = self.model.poll()
+        for state in ['pairing', 'accessibility', 'unpaired', 'hid_unavailable']:
+            poll['phone_status'] = {'status': state}
+            self.window.update_status(poll)
+            self.assertTrue(p.hint.get_text())
+            if state == 'pairing':
+                self.assertIn('01234567 89abcdef', p.hint.get_text())
+        self.window.edge_combo.set_active_id('bottom')
+        self.assertFalse(self.window.layout_save.get_sensitive())
+        self.window.edge_combo.set_active_id('left')
+        self.assertTrue(self.window.layout_save.get_sensitive())
+
+    def test_phone_control_and_relay_always_offer_release_but_manual_instances_do_not(self):
+        for role, title, state in [('relaying_phone', _('Relaying phone input'), 'connected'),
+                                   ('phone', _('Controlling the phone'), 'waiting')]:
+            with self.subTest(role=role):
+                poll = self.model.poll()
+                poll['status'].update(connection=state, role=role)
+                self.window.update_status(poll)
+                self.assertEqual(self.window.hero_title.get_text(), title)
+                self.assertTrue(self.window.release_button.get_sensitive())
+                poll['unmanaged'] = True
+                self.window.update_status(poll)
+                self.assertFalse(self.window.release_button.get_sensitive())
+        poll = self.model.poll()
+        poll['status'].update(connection='waiting', role='local')
+        poll['phone_status'] = {'status': 'ready'}
+        self.window.update_status(poll)
+        self.assertEqual(self.window.hero_title.get_text(), _('Phone ready'))
+        self.assertFalse(self.window.release_button.get_sensitive())
+
+    def test_lan_pair_button_transmits_only_after_accepting(self):
+        self.model.pair_phone = mock.Mock()
+        def edit(dialog):
+            dialog.host.set_text('192.168.50.12')
+            dialog.pin.set_text('ab12' * 8)
+            return Gtk.ResponseType.ACCEPT
+        with mock.patch.object(PairPhoneDialog, 'run', return_value=Gtk.ResponseType.CANCEL):
+            self.page.pair.emit('clicked')
+        self.model.pair_phone.assert_not_called()
+        with mock.patch.object(PairPhoneDialog, 'run', edit):
+            self.page.pair.emit('clicked')
+        pump(lambda: not self.window.busy)
+        self.model.pair_phone.assert_called_once_with('lan', '192.168.50.12', 'ab12' * 8)
+
+    def test_rotation_is_transient_and_offline_phone_does_not_keep_the_control_badge(self):
+        p = self.page
+        p.enabled.set_active(True)
+        p.save.emit('clicked')
+        saved = p.path.read_bytes()
+        poll = self.model.poll()
+        poll['phone_status'] = {'status': 'active', 'width': 2800, 'height': 1272}
+        self.window.update_status(poll)
+        self.assertEqual(self.window.metric_labels['mode'].get_text(), _('Phone'))
+        self.assertEqual(p.canvas.phone['width'], p.active['height'])
+        self.assertEqual(self.window.overview_canvas.phone['width'], p.active['height'])
+        self.window.update_status(self.model.poll())
+        self.assertEqual(self.window.metric_labels['mode'].get_text(), _('This computer'))
+        self.assertEqual(p.path.read_bytes(), saved)
+        self.assertFalse(p.dirty)
+
+    def test_relay_needs_explicit_consent_bound_to_the_chosen_certificate(self):
+        p = self.page
+        p.enabled.set_active(True)
+        p.mode.set_active_id('relay')
+        self.assertFalse(p.pair.get_visible())
+        self.assertFalse(p.save.get_sensitive())
+        p.allow.set_active(True)
+        self.assertTrue(p.save.get_sensitive())
+        with mock.patch.object(self.window, 'confirm', return_value=False):
+            p.save.emit('clicked')
+        self.assertFalse(p.path.exists())
+        with mock.patch.object(self.window, 'confirm', return_value=True):
+            p.save.emit('clicked')
+        self.assertEqual(p.active['peer_fingerprint'], self.model.data['config']['peer']['fingerprint'])
+        self.model.data['config']['peer']['fingerprint'] = 'a' * 64
+        self.window.populate(self.model.load())
+        self.assertFalse(p.allow.get_active())
+        p.spins['width'].set_value(448)
+        self.assertFalse(p.save.get_sensitive())
+        self.assertEqual(json.loads(p.path.read_text())['profiles'][0]['peer_fingerprint'], 'fedcba9876543210' * 4)
+
+    def test_invalid_profile_is_preserved_and_does_not_block_the_desktop(self):
+        p = self.page
+        p.path.write_text('unfinished')
+        p.path.chmod(0o600)
+        self.window.populate(self.model.load())
+        self.assertTrue(p.invalid)
+        self.assertFalse(p.enabled.get_sensitive())
+        self.assertTrue(self.window.toggle_button.get_sensitive())
+        self.assertEqual(p.path.read_text(), 'unfinished')
+
+    def test_phone_drafts_survive_a_language_rebuild_then_reject_a_concurrent_save(self):
+        p = self.page
+        p.enabled.set_active(True)
+        p.spins['width'].set_value(415)
+        state = self.window.editing_state()
+        p.path.write_text('concurrent edit')
+        p.path.chmod(0o600)
+        with mock.patch('app.Window.setup_tray'):
+            restored = Window(None, self.model, restore_state=state)
+        try:
+            pump(lambda: restored.info is not None and not restored.busy)
+            self.assertTrue(restored.phone.dirty)
+            self.assertEqual(restored.phone.current['width'], 415)
+            restored.phone.save_layout()
+            self.assertEqual(p.path.read_text(), 'concurrent edit')
+        finally:
+            restored.destroy()
 
 
 class FileChooserTests(unittest.TestCase):
@@ -997,10 +1318,10 @@ class WidgetTests(unittest.TestCase):
         self.win.render_dir = Path(tempfile.mkdtemp(prefix='niri-bridge-ui-qa-'))
         self.win.render_pages()
         pump(lambda: (self.win.render_dir / 'preferences.png').exists(), timeout=5)
-        for name in ['overview', 'layout', 'pair', 'preferences']:
+        for name in ['overview', 'layout', 'phone', 'pair', 'preferences']:
             self.assertGreater((self.win.render_dir / f'{name}.png').stat().st_size, 5000)
         self.assertEqual(len({(self.win.render_dir / f'{name}.png').read_bytes()
-                              for name in ['overview', 'layout', 'pair', 'preferences']}), 4)
+                              for name in ['overview', 'layout', 'phone', 'pair', 'preferences']}), 5)
         print('UI_QA_DIRECTORY=' + str(self.win.render_dir))
 
 

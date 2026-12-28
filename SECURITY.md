@@ -2,7 +2,7 @@
 
 English · [简体中文](SECURITY.zh-CN.md)
 
-NiriBridge is an early beta and does not yet have a long-term supported release or an independent security audit. Tests and real-device acceptance are documented separately.
+NiriBridge has no long-term support commitment or independent security audit. Tests and real-device acceptance are documented separately.
 
 ## Implemented boundaries
 
@@ -14,6 +14,12 @@ NiriBridge is an early beta and does not yet have a long-term supported release 
 - Pairing imports bind the user's reviewed fingerprint to a frozen copy of the public certificate. Private-key files and self-pairing are rejected.
 - Screen-setting updates are restricted to entry displays and boundary spans, with current revision checks on both sides. They do not change authentication, physical device authorization or Niri's internal monitor arrangement.
 - The program does not log keyboard input, contact coordinates, clipboard contents or private keys. The diagnostic export excludes pairing addresses and device serials.
+
+## Android
+
+LAN sharing requires explicit approval on an unlocked phone. Verify the phone certificate on the desktop and the computer certificate on the phone. Input uses the Android accessibility service. Screen lock, screen off and Stop sharing end the session. If the optional reconnect setting is enabled, only previously trusted computers can reconnect while sharing remains enabled and the phone is unlocked. Returning to the home screen leaves sharing on.
+
+The optional hardware keyboard helper runs as Android shell after activation via an authorized USB computer. Verify the APK and helper before activation. The helper accepts keyboard reports through a local read-only pipe and has no network listener. Use `activate-keyboard.py --stop` from the USB computer or reboot the phone to deactivate the helper.
 
 ## Input access
 

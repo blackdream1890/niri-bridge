@@ -19,6 +19,7 @@ use crate::protocol::{self, Message};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const ALPN: &[u8] = b"niri-bridge/5";
+pub(crate) const MULTI_ALPN: &[u8] = b"niri-bridge/6";
 
 pub struct Identity {
     pub certificate: CertificateDer<'static>,
@@ -26,6 +27,10 @@ pub struct Identity {
 }
 
 impl Identity {
+    pub(crate) fn into_parts(self) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+        (self.certificate, self.key)
+    }
+
     pub fn from_der(certificate: CertificateDer<'static>, key: PrivateKeyDer<'static>) -> Self {
         Self { certificate, key }
     }
@@ -79,7 +84,7 @@ pub fn client_config(local: &Identity, peer: CertificateDer<'static>) -> Result<
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_root_certificates(roots(peer)?)
             .with_client_auth_cert(vec![local.certificate.clone()], local.key.clone_key())?;
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.alpn_protocols = vec![MULTI_ALPN.to_vec(), ALPN.to_vec()];
     Ok(Arc::new(config))
 }
 
@@ -94,7 +99,7 @@ pub fn server_config(local: &Identity, peer: CertificateDer<'static>) -> Result<
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(verifier)
             .with_single_cert(vec![local.certificate.clone()], local.key.clone_key())?;
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.alpn_protocols = vec![MULTI_ALPN.to_vec(), ALPN.to_vec()];
     Ok(Arc::new(config))
 }
 
@@ -132,7 +137,7 @@ pub async fn connect(
     .await
     .context("TLS handshake timed out")??;
     ensure!(
-        stream.get_ref().1.alpn_protocol() == Some(ALPN),
+        matches!(stream.get_ref().1.alpn_protocol(), Some(ALPN | MULTI_ALPN)),
         "Peer protocol negotiation failed"
     );
     Ok(stream)
@@ -147,27 +152,27 @@ pub async fn accept(
         .await
         .context("TLS handshake timed out")??;
     ensure!(
-        stream.get_ref().1.alpn_protocol() == Some(ALPN),
+        matches!(stream.get_ref().1.alpn_protocol(), Some(ALPN | MULTI_ALPN)),
         "Peer protocol negotiation failed"
     );
     Ok(stream)
 }
 
 pub async fn hello(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> Result<()> {
+    hello_version(stream, protocol::VERSION).await
+}
+pub(crate) async fn hello_version(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    version: u16,
+) -> Result<()> {
     timeout(HANDSHAKE_TIMEOUT, async {
-        protocol::write_frame(
-            stream,
-            &Message::Hello {
-                version: protocol::VERSION,
-            },
-        )
-        .await?;
+        protocol::write_frame(stream, &Message::Hello { version }).await?;
         ensure!(
             matches!(
                 protocol::read_frame(stream).await?,
                 Message::Hello {
-                    version: protocol::VERSION
-                }
+                    version: got
+                } if got==version
             ),
             "Expected protocol hello"
         );

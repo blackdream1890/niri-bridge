@@ -19,6 +19,7 @@ from gi.repository import Gtk, Gdk, Gio, GLib, Pango, GdkPixbuf
 from i18n import _, N_, configure, get_selection, save_language
 from model import Model, OperationError, endpoint, is_unspecified_address, lan_peer_address, split_endpoint
 from canvas import ScreenCanvas, BOUNDARY_NAMES, MAX_EDGES, desktop_edges
+from phone import PhonePage, overlap
 from tray import Tray
 
 HERE = Path(__file__).resolve().parent
@@ -137,7 +138,7 @@ class Window(Gtk.ApplicationWindow):
         self.stack.set_hexpand(True)
         self.stack.set_vexpand(True)
         self.nav = {}
-        for name, title, icon in [('overview', _("Overview"), 'view-grid-symbolic'), ('layout', _("Screen connections"), 'video-display-symbolic'), ('pair', _("Devices & pairing"), 'network-wired-symbolic'), ('preferences', _("Preferences"), 'preferences-system-symbolic')]:
+        for name, title, icon in [('overview', _("Overview"), 'view-grid-symbolic'), ('layout', _("Screen connections"), 'video-display-symbolic'), ('phone', _("Android phone"), 'phone-symbolic'), ('pair', _("Devices & pairing"), 'network-wired-symbolic'), ('preferences', _("Preferences"), 'preferences-system-symbolic')]:
             nav = button(title, lambda _unused, n=name: self.navigate(n), icon=icon)
             nav.set_halign(Gtk.Align.FILL)
             css(nav, 'nav')
@@ -167,6 +168,7 @@ class Window(Gtk.ApplicationWindow):
         main.pack_start(self.stack, True, True, 0)
         self.build_overview()
         self.build_layout()
+        self.phone = PhonePage(self, self.page('phone', _("Android phone"), _("Drag the phone to a free edge of a local display.")))
         self.build_pair()
         self.build_preferences()
         self.build_setup()
@@ -175,6 +177,11 @@ class Window(Gtk.ApplicationWindow):
         footer.set_margin_end(28)
         footer.set_margin_top(8)
         footer.set_margin_bottom(15)
+        self.phone_return = box(False, 8)
+        self.phone_return.set_tooltip_text(_("Return from the phone to the computer that sent the input."))
+        self.phone_return.pack_start(text(_("Leave phone"), 'footer'), False, False, 0)
+        self.phone_return.pack_start(text('Ctrl + Alt + Esc', 'footer-key'), False, False, 0)
+        footer.pack_start(self.phone_return, False, False, 0)
         footer.pack_start(text(_("Emergency return"), 'footer'), False, False, 0)
         footer.pack_start(text('Ctrl + Alt + Shift + Escape', 'footer-key'), False, False, 0)
         self.version_label = text('NiriBridge', 'footer')
@@ -459,6 +466,7 @@ class Window(Gtk.ApplicationWindow):
 
     def editing_state(self):
         return {'page': self.stack.get_visible_child_name(), 'settings_dirty': self.settings_dirty,
+                'phone': self.phone.editing_state(),
                 'saved_peer': self.peer_combo.get_active_id(),
                 'settings_revision': self.settings_revision,
                 'settings': {'mode': self.connection_mode.get_active_id(), 'host': self.host_entry.get_text(),
@@ -500,6 +508,7 @@ class Window(Gtk.ApplicationWindow):
                 self.editor.draft.select(identifier)
                 self.fill_layout_controls()
                 self.editor.queue_draw()
+        self.phone.restore(state.get('phone'))
         self.navigate(state['page'])
         self.update_controls()
         self.notice(_('Interface language updated. Unsaved edits were kept.'))
@@ -508,6 +517,7 @@ class Window(Gtk.ApplicationWindow):
         if self.info and self.info.get('config') is None and name != 'setup':
             name = 'setup'
         self.stack.set_visible_child_name(name)
+        self.phone_return.set_visible(name == 'phone' or self.phone.active is not None)
         for key, nav in self.nav.items():
             context = nav.get_style_context()
             (context.add_class if key == name else context.remove_class)('selected')
@@ -582,9 +592,9 @@ class Window(Gtk.ApplicationWindow):
         self.work(_("Loading devices and settings…"), self.model.load, loaded)
 
     def reload_clicked(self):
-        if (self.settings_dirty or self.layout_dirty) and not self.confirm(_("Discard unsaved changes?"), _("Reloading discards unsaved edits in this window."), _("Reload")):
+        if (self.settings_dirty or self.layout_dirty or self.phone.dirty) and not self.confirm(_("Discard unsaved changes?"), _("Reloading discards unsaved edits in this window."), _("Reload")):
             return
-        self.settings_dirty = self.layout_dirty = False
+        self.settings_dirty = self.layout_dirty = self.phone.dirty = False
         self.layout_key = None
         self.reload_all()
 
@@ -690,7 +700,7 @@ class Window(Gtk.ApplicationWindow):
         self.updating = False
         self.saved_peer_selected()
         self.update_permissions()
-        self.update_status(info)
+        self.update_status(info, reload_phone=True)
         if not config:
             for child in self.setup_devices.get_children():
                 self.setup_devices.remove(child)
@@ -718,8 +728,9 @@ class Window(Gtk.ApplicationWindow):
             self.rendered = True
             GLib.timeout_add(800, self.render_pages)
 
-    def update_status(self, data):
-        self.poll_data = {'service': data.get('service', {}), 'status': data.get('status'), 'unmanaged': data.get('unmanaged', False)}
+    def update_status(self, data, *, reload_phone=False):
+        self.poll_data = {'service': data.get('service', {}), 'status': data.get('status'), 'unmanaged': data.get('unmanaged', False),
+                          'phone_status': data.get('phone_status', {})}
         service, status = self.poll_data['service'], self.poll_data['status']
         active = service.get('ActiveState') == 'active'
         config = self.info.get('config') if self.info else None
@@ -747,6 +758,12 @@ class Window(Gtk.ApplicationWindow):
             title, description, badge = _("Synchronizing screen connections"), _("Checking and saving entry edges on both computers."), _("Synchronizing")
         elif not status.get('local_unlocked', False):
             title, description, badge = _("Sharing is paused for this session"), _("Unlock this computer and return to your desktop session to continue."), _("Session paused")
+        elif role == 'relaying_phone':
+            title, description, badge = _('Relaying phone input'), _('The paired computer is controlling the phone through this computer.'), _('Phone relay')
+        elif role == 'phone' or self.poll_data['phone_status'].get('status') == 'active':
+            title, description, badge = _('Controlling the phone'), _('Return to the computer with Ctrl + Alt + Esc.'), _('Phone')
+        elif not connected and self.poll_data['phone_status'].get('status') == 'ready':
+            title, description, badge = _('Phone ready'), _('Move across the purple edge to control the phone.'), _('Phone ready')
         elif connected and status.get('peer_unlocked') is False:
             title, description, badge = _("The other computer is unavailable"), _("The other computer is locked or its session is inactive. Sharing can resume when it is available."), _("Other side paused")
         elif status.get('reason') == 'output_unavailable':
@@ -779,6 +796,10 @@ class Window(Gtk.ApplicationWindow):
         latency = status.get('latency_ms') if connected else None
         self.metric_labels['latency'].set_text(f'{latency:.1f} ms' if isinstance(latency, (int, float)) else '—')
         self.metric_labels['mode'].set_text({'sending': _("Other computer"), 'receiving': _("Remote control")}.get(role, _("This computer")))
+        if role == 'relaying_phone':
+            self.metric_labels['mode'].set_text(_('Phone relay'))
+        elif role == 'phone' or self.poll_data['phone_status'].get('status') == 'active':
+            self.metric_labels['mode'].set_text(_('Phone'))
         self.updating = True
         self.autostart.set_active(bool(self.poll_data.get('autostart')))
         self.updating = False
@@ -790,7 +811,13 @@ class Window(Gtk.ApplicationWindow):
         if key != getattr(self, 'overview_key', None):
             self.overview_key = key
             self.overview_canvas.set_desktops(local, peer, peer_name)
+        certificate = config.get('peer') if config else None
+        if self.phone.local != local or self.phone.peer != certificate or key != getattr(self, 'phone_key', None):
+            self.phone_key = key
+            self.phone.set_desktops(local, peer, peer_name, certificate)
         self.overview_canvas.control_role = role
+        if config:
+            self.phone.load(polling=not reload_phone or self.phone.dirty)
         self.overview_canvas.queue_draw()
         if not self.layout_dirty and key != self.layout_key:
             self.layout_key = key
@@ -801,6 +828,8 @@ class Window(Gtk.ApplicationWindow):
         self.update_controls()
 
     def update_controls(self):
+        self.phone.update()
+        self.phone_return.set_visible(self.stack.get_visible_child_name() == 'phone' or self.phone.active is not None)
         service, status = self.poll_data.get('service', {}), self.poll_data.get('status') or {}
         active = service.get('ActiveState') == 'active'
         config = self.info.get('config') if self.info else None
@@ -809,11 +838,15 @@ class Window(Gtk.ApplicationWindow):
         self.toggle_button.set_label(_("Stop sharing") if active else _("Start sharing"))
         self.toggle_button.set_image(Gtk.Image.new_from_icon_name('media-playback-pause-symbolic' if active else 'media-playback-start-symbolic', Gtk.IconSize.BUTTON))
         self.toggle_button.set_sensitive(bool(config) and not unmanaged and not self.busy and not configuring and status.get('reason') != 'config_changed')
-        self.release_button.set_sensitive(not self.busy and status.get('connection') == 'connected' and status.get('role') != 'local')
+        can_release = (status.get('role') in ('phone', 'relaying_phone') or
+                       (status.get('connection') == 'connected' and status.get('role') in ('sending', 'receiving')))
+        self.release_button.set_sensitive(not self.busy and not unmanaged and can_release)
         self.connection_button.set_visible(bool(config and status.get('connection') != 'connected'))
         self.connection_button.set_sensitive(not self.busy)
         draft = self.editor.draft
         layout_error = draft.validation_error() if draft else None
+        if draft and self.phone.active and overlap(self.phone.active, draft.local):
+            layout_error = 'layout_overlap'
         valid_layout = draft is not None and layout_error is None
         connected = status.get('connection') == 'connected'
         self.layout_save.set_sensitive(bool(valid_layout and (self.layout_dirty or draft.repaired) and connected and not unmanaged and status.get('local_unlocked') and status.get('peer_unlocked') and not self.busy and not configuring))
@@ -1214,14 +1247,14 @@ class Window(Gtk.ApplicationWindow):
         chosen = self.paired_devices.get(fingerprint)
         if self.busy or not chosen or chosen['active']:
             return
-        if (self.settings_dirty or self.layout_dirty) and not self.confirm(
+        if (self.settings_dirty or self.layout_dirty or self.phone.dirty) and not self.confirm(
                 _("Discard unsaved changes?"),
                 _("Switching computers discards unsaved connection, input-device and screen edits. Saved settings are kept for each computer."),
                 _("Discard and switch")):
             return
         revision = self.info['config']['revision']
         def done(_unused):
-            self.settings_dirty = self.layout_dirty = False
+            self.settings_dirty = self.layout_dirty = self.phone.dirty = False
             self.poll_generation += 1
             self.layout_key = self.overview_key = None
             self.editor.set_desktops(None, None)
@@ -1354,7 +1387,7 @@ class Window(Gtk.ApplicationWindow):
         settings.set_property('gtk-enable-animations', False)
         transition = self.stack.get_transition_type()
         self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
-        names = iter(['overview', 'layout', 'pair', 'preferences'])
+        names = iter(['overview', 'layout', 'phone', 'pair', 'preferences'])
         def next_page():
             if not self.alive:
                 return False
@@ -1441,7 +1474,7 @@ class Application(Gtk.Application):
         if window.busy:
             GLib.timeout_add(100, self._quit_when_ready)
             return False
-        if (window.settings_dirty or window.layout_dirty) and not window.confirm(
+        if (window.settings_dirty or window.layout_dirty or window.phone.dirty) and not window.confirm(
                 _('Quit without saving?'), _('Unsaved edits will be discarded. Sharing will stop before NiriBridge quits.'), _('Quit NiriBridge')):
             self.quit_pending = False
             return False

@@ -2,7 +2,7 @@
 
 English · [简体中文](testing.zh-CN.md)
 
-The repository pins Rust 1.98.1. The initial validation environment is Ubuntu 26.04 with Niri 26.04. The UI requires GTK 3, PyGObject and Cairo. Wayland client bindings use the Rust backend.
+The repository pins Rust 1.101.0. The initial validation environment is Ubuntu 26.04 with Niri 26.04. The UI requires GTK 3, PyGObject and Cairo. Wayland client bindings use the Rust backend.
 
 ## Routine checks
 

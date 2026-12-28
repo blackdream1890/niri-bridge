@@ -6,6 +6,10 @@
 
 NiriBridge 在两台运行 Niri 或 KDE Plasma 的 Ubuntu Wayland 电脑之间共享键盘、鼠标和触摸板，各自继续渲染本地桌面。指针穿过设置好的屏幕边缘后，键盘自动跟随；三指工作区切换和四指总览手势也在当前目标电脑执行。
 
+**NiriBridge 1.1.0 支持通过局域网控制安卓手机。** 两台已配对的电脑可分别在“安卓手机”页设置入口，在“屏幕连接”页核对两条路径。例如，手机向左进入笔记本，向上回到横屏。
+
+从 [1.1.0 发布页](https://github.com/blackdream1890/niri-bridge/releases/tag/v1.1.0) 下载签名 APK，或下载包含手机输入法激活工具的 Android ZIP。部分手机切换窗口时会短暂暂停后台应用。详见[连接与操作](docs/android.zh-CN.md)和[手机端指南](https://github.com/blackdream1890/niri-bridge/blob/v1.1.0/android/README.zh-CN.md)。
+
 **1.0 正式版支持保存多个已配对设备。** 每台分别保留证书、指纹、地址和屏幕连接。
 在“设备与配对”选择一个共享目标；切换会先停止共享，之后由用户点击“开始共享”。
 添加新设备会保留旧配对和当前选择。
@@ -18,7 +22,7 @@ NiriBridge 在两台运行 Niri 或 KDE Plasma 的 Ubuntu Wayland 电脑之间�
 
 ## 桌面界面
 
-从 [GitHub Releases](https://github.com/blackdream1890/niri-bridge/releases) 下载 Ubuntu 26.04 amd64 **`.deb` 软件包**，使用 `SHA256SUMS` 校验后，交给系统的软件包安装器打开，也可执行 `sudo apt install ./niri-bridge-1.0.0-ubuntu26.04-amd64.deb`。系统会安装所需依赖，完成后从应用启动器打开 **NiriBridge**。
+从 [GitHub Releases](https://github.com/blackdream1890/niri-bridge/releases) 下载 Ubuntu 26.04 amd64 **`.deb` 软件包**，使用 `SHA256SUMS` 校验后，交给系统的软件包安装器打开，也可执行 `sudo apt install ./niri-bridge-1.1.0-ubuntu26.04-amd64.deb`。系统会安装所需依赖，完成后从应用启动器打开 **NiriBridge**。
 
 仍提供 x86_64 压缩包。安装[运行依赖](docs/setup.zh-CN.md)并解压后，以桌面用户执行：
 
@@ -95,4 +99,4 @@ GTK 界面通过仅限当前用户的私有 Unix socket 管理后端，不启动
 - [安全说明](SECURITY.zh-CN.md)
 - [需求与验收清单](docs/requirements.zh-CN.md)
 
-主要实机验证平台为 Ubuntu 26.04 和 Niri 26.04。KDE Plasma 6.6 Wayland 已有隔离测试覆盖，实机验证边界见测试说明；其他合成器和操作系统尚未验证。项目通过 `rust-toolchain.toml` 固定 Rust 1.98.1。
+主要实机验证平台为 Ubuntu 26.04 和 Niri 26.04。KDE Plasma 6.6 Wayland 已有隔离测试覆盖，实机验证边界见测试说明；其他合成器和操作系统尚未验证。项目通过 `rust-toolchain.toml` 固定 Rust 1.101.0。

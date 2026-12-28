@@ -29,6 +29,7 @@ pub trait ActivitySource {
     fn take_keyboard_events(&mut self) -> Vec<InputEvent> {
         Vec::new()
     }
+    fn resnapshot_touchpads(&mut self) {}
     fn prepare_touchpads(&mut self) -> Result<Vec<crate::touchpad::Descriptor>> {
         Ok(Vec::new())
     }
@@ -56,6 +57,11 @@ impl ActivitySource for ActivityMonitor {
         }
         self.keyboard = PhysicalKeys::default();
         self.touchpads = None;
+    }
+    fn resnapshot_touchpads(&mut self) {
+        if let Some(router) = self.touchpads.as_mut() {
+            router.resnapshot();
+        }
     }
     fn keyboard_state(&self) -> Option<BTreeSet<u16>> {
         Some(self.keyboard.held())

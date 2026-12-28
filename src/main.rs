@@ -16,6 +16,26 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Select the only USB phone. ADB is opt-in for phones without accessory HID.
+    PhonePair {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long, conflicts_with = "lan")]
+        adb: bool,
+        #[arg(long, requires = "fingerprint")]
+        lan: Option<std::net::Ipv4Addr>,
+        #[arg(long, requires = "lan")]
+        fingerprint: Option<String>,
+    },
+    /// Verify a phone connection. Exercise only the companion app's test surface.
+    PhoneProbe {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long, default_value_t=12, value_parser=clap::value_parser!(u16).range(1..=120))]
+        seconds: u16,
+        #[arg(long)]
+        exercise: bool,
+    },
     /// Structured configuration operations used by the desktop application.
     Manage {
         #[command(subcommand)]
@@ -74,6 +94,17 @@ enum Command {
 
 fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
+        Command::PhonePair {
+            config,
+            adb,
+            lan,
+            fingerprint,
+        } => niri_bridge::phone::pair(&config, adb, lan, fingerprint)?,
+        Command::PhoneProbe {
+            config,
+            seconds,
+            exercise,
+        } => niri_bridge::phone::probe(&config, seconds, exercise)?,
         Command::Manage { action } => niri_bridge::manager::run(action),
         Command::VerifyInput(options) => println!(
             "{}",

@@ -15,8 +15,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libudev-dev libxkbcommon-dev libwayland-dev libegl-dev libpango1.0-dev \
     libcairo2-dev libdisplay-info-dev libpipewire-0.3-dev libclang-dev \
     && rm -rf /var/lib/apt/lists/*
-RUN rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy \
-    && rustup default 1.98.1
+RUN rustup toolchain install 1.101.0 --profile minimal --component rustfmt --component clippy \
+    && rustup default 1.101.0
 
 # Build the official Niri 26.04 source for isolated tests. Never use --session
 # or attach these test processes to the host user's display or input devices.

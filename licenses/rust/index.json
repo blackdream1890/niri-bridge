@@ -526,10 +526,10 @@
       ],
       "repository": "https://github.com/rust-lang/libc",
       "upstream_notices": [
-        "upstream/libc-0.2.189/LICENSE-APACHE",
-        "upstream/libc-0.2.189/LICENSE-MIT"
+        "upstream/libc-0.2.192/LICENSE-APACHE",
+        "upstream/libc-0.2.192/LICENSE-MIT"
       ],
-      "version": "0.2.189"
+      "version": "0.2.192"
     },
     {
       "declared_license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
@@ -546,6 +546,19 @@
         "upstream/linux-raw-sys-0.12.1/LICENSE-MIT"
       ],
       "version": "0.12.1"
+    },
+    {
+      "declared_license": "MIT OR Apache-2.0",
+      "name": "log",
+      "notices": [
+        "Apache-2.0-143368af9701a24e.txt"
+      ],
+      "repository": "https://github.com/rust-lang/log",
+      "upstream_notices": [
+        "upstream/log-0.4.35/LICENSE-APACHE",
+        "upstream/log-0.4.35/LICENSE-MIT"
+      ],
+      "version": "0.4.35"
     },
     {
       "declared_license": "Unlicense OR MIT",
@@ -598,6 +611,19 @@
       "version": "0.2.2"
     },
     {
+      "declared_license": "Apache-2.0 OR MIT",
+      "name": "nusb",
+      "notices": [
+        "Apache-2.0-143368af9701a24e.txt"
+      ],
+      "repository": "https://github.com/kevinmehall/nusb",
+      "upstream_notices": [
+        "upstream/nusb-0.2.11/LICENSE-APACHE",
+        "upstream/nusb-0.2.11/LICENSE-MIT"
+      ],
+      "version": "0.2.11"
+    },
+    {
       "declared_license": "MIT OR Apache-2.0",
       "name": "once_cell",
       "notices": [
@@ -643,10 +669,10 @@
       ],
       "repository": "https://github.com/taiki-e/pin-project-lite",
       "upstream_notices": [
-        "upstream/pin-project-lite-0.2.17/LICENSE-APACHE",
-        "upstream/pin-project-lite-0.2.17/LICENSE-MIT"
+        "upstream/pin-project-lite-0.2.19/LICENSE-APACHE",
+        "upstream/pin-project-lite-0.2.19/LICENSE-MIT"
       ],
-      "version": "0.2.17"
+      "version": "0.2.19"
     },
     {
       "declared_license": "MIT OR Apache-2.0",
@@ -779,12 +805,12 @@
       ],
       "repository": "https://github.com/bytecodealliance/rustix",
       "upstream_notices": [
-        "upstream/rustix-1.1.4/COPYRIGHT",
-        "upstream/rustix-1.1.4/LICENSE-APACHE",
-        "upstream/rustix-1.1.4/LICENSE-Apache-2.0_WITH_LLVM-exception",
-        "upstream/rustix-1.1.4/LICENSE-MIT"
+        "upstream/rustix-1.1.7/COPYRIGHT",
+        "upstream/rustix-1.1.7/LICENSE-APACHE",
+        "upstream/rustix-1.1.7/LICENSE-Apache-2.0_WITH_LLVM-exception",
+        "upstream/rustix-1.1.7/LICENSE-MIT"
       ],
-      "version": "1.1.4"
+      "version": "1.1.7"
     },
     {
       "declared_license": "Apache-2.0 OR ISC OR MIT",
@@ -833,10 +859,10 @@
       ],
       "repository": "https://github.com/serde-rs/serde",
       "upstream_notices": [
-        "upstream/serde-1.0.229/LICENSE-APACHE",
-        "upstream/serde-1.0.229/LICENSE-MIT"
+        "upstream/serde-1.0.230/LICENSE-APACHE",
+        "upstream/serde-1.0.230/LICENSE-MIT"
       ],
-      "version": "1.0.229"
+      "version": "1.0.230"
     },
     {
       "declared_license": "MIT OR Apache-2.0",
@@ -846,10 +872,10 @@
       ],
       "repository": "https://github.com/serde-rs/serde",
       "upstream_notices": [
-        "upstream/serde_core-1.0.229/LICENSE-APACHE",
-        "upstream/serde_core-1.0.229/LICENSE-MIT"
+        "upstream/serde_core-1.0.230/LICENSE-APACHE",
+        "upstream/serde_core-1.0.230/LICENSE-MIT"
       ],
-      "version": "1.0.229"
+      "version": "1.0.230"
     },
     {
       "declared_license": "MIT OR Apache-2.0",
@@ -859,10 +885,10 @@
       ],
       "repository": "https://github.com/serde-rs/serde",
       "upstream_notices": [
-        "upstream/serde_derive-1.0.229/LICENSE-APACHE",
-        "upstream/serde_derive-1.0.229/LICENSE-MIT"
+        "upstream/serde_derive-1.0.230/LICENSE-APACHE",
+        "upstream/serde_derive-1.0.230/LICENSE-MIT"
       ],
-      "version": "1.0.229"
+      "version": "1.0.230"
     },
     {
       "declared_license": "MIT OR Apache-2.0",
@@ -872,10 +898,10 @@
       ],
       "repository": "https://github.com/serde-rs/json",
       "upstream_notices": [
-        "upstream/serde_json-1.0.151/LICENSE-APACHE",
-        "upstream/serde_json-1.0.151/LICENSE-MIT"
+        "upstream/serde_json-1.0.157/LICENSE-APACHE",
+        "upstream/serde_json-1.0.157/LICENSE-MIT"
       ],
-      "version": "1.0.151"
+      "version": "1.0.157"
     },
     {
       "declared_license": "MIT OR Apache-2.0",
@@ -1063,9 +1089,9 @@
       ],
       "repository": "https://github.com/tokio-rs/tokio",
       "upstream_notices": [
-        "upstream/tokio-1.53.3/LICENSE"
+        "upstream/tokio-1.53.5/LICENSE"
       ],
-      "version": "1.53.3"
+      "version": "1.53.5"
     },
     {
       "declared_license": "MIT",
@@ -1354,9 +1380,9 @@
       ],
       "repository": "https://github.com/z-galaxy/zbus/",
       "upstream_notices": [
-        "upstream/zbus-6.2.0/LICENSE"
+        "upstream/zbus-6.9.0/LICENSE"
       ],
-      "version": "6.2.0"
+      "version": "6.9.0"
     },
     {
       "declared_license": "MIT",
@@ -1366,9 +1392,9 @@
       ],
       "repository": "https://github.com/z-galaxy/zbus/",
       "upstream_notices": [
-        "upstream/zbus_macros-6.2.0/LICENSE"
+        "upstream/zbus_macros-6.9.0/LICENSE"
       ],
-      "version": "6.2.0"
+      "version": "6.9.0"
     },
     {
       "declared_license": "MIT",
@@ -1378,9 +1404,9 @@
       ],
       "repository": "https://github.com/z-galaxy/zbus/",
       "upstream_notices": [
-        "upstream/zbus_utils-6.1.0/LICENSE"
+        "upstream/zbus_utils-6.2.0/LICENSE"
       ],
-      "version": "6.1.0"
+      "version": "6.2.0"
     },
     {
       "declared_license": "MIT",
@@ -1390,9 +1416,9 @@
       ],
       "repository": "https://github.com/z-galaxy/zcheapstr/",
       "upstream_notices": [
-        "upstream/zcheapstr-1.1.0/LICENSE"
+        "upstream/zcheapstr-1.4.0/LICENSE"
       ],
-      "version": "1.1.0"
+      "version": "1.4.0"
     },
     {
       "declared_license": "Apache-2.0 OR MIT",
@@ -1421,15 +1447,27 @@
     },
     {
       "declared_license": "MIT",
+      "name": "zocket",
+      "notices": [
+        "MIT-b4c00db7dba80e6f.txt"
+      ],
+      "repository": "https://github.com/z-galaxy/zocket",
+      "upstream_notices": [
+        "upstream/zocket-0.2.2/LICENSE"
+      ],
+      "version": "0.2.2"
+    },
+    {
+      "declared_license": "MIT",
       "name": "zruntime",
       "notices": [
         "MIT-ec2e030f7cd75edb.txt"
       ],
       "repository": "https://github.com/z-galaxy/zruntime",
       "upstream_notices": [
-        "upstream/zruntime-0.2.2/LICENSE"
+        "upstream/zruntime-0.2.5/LICENSE"
       ],
-      "version": "0.2.2"
+      "version": "0.2.5"
     }
   ],
   "target": "x86_64-unknown-linux-gnu"

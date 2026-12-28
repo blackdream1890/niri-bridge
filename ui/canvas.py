@@ -23,6 +23,84 @@ def desktop_edges(node):
     return edges
 
 
+def dock_phone(screen, phone):
+    """Align the phone's centre with the entry, independently of its pixel density."""
+    side = phone['edge']
+    middle = (phone['start'] + phone['end']) / 2
+    gap = min(screen['width'], screen['height']) * .075
+    x, y = screen['x'], screen['y']
+    if side in ('top', 'bottom'):
+        x += middle * screen['width'] - phone['width'] / 2
+        y += screen['height'] + gap if side == 'bottom' else -phone['height'] - gap
+    else:
+        y += middle * screen['height'] - phone['height'] / 2
+        x += screen['width'] + gap if side == 'right' else -phone['width'] - gap
+    return x, y
+
+
+def phone_links(rects, phone, peer):
+    """Resolve only the spans actually configured by the two desktops."""
+    for role, entry in (('local', phone), ('peer', peer)):
+        if not isinstance(entry, dict):
+            continue
+        boundary = entry.get('boundary', entry)
+        if (not isinstance(boundary, dict) or not isinstance(boundary.get('edge'), str)
+                or boundary['edge'] not in OPPOSITE):
+            continue
+        a, b = boundary.get('start'), boundary.get('end')
+        if type(a) not in (int, float) or type(b) not in (int, float) or not 0 <= a < b <= 1:
+            continue
+        anchor = next((r for r in rects if r['role'] == role and r['name'] == entry.get('output')), None)
+        if anchor:
+            yield anchor, boundary
+
+
+def phone_position(anchor, phone, links):
+    """At a corner, align the phone with both entry centres when space allows."""
+    origin = dock_phone(anchor, phone)
+    if len(links) != 2:
+        return origin
+    across = [(r, s) for r, s in links if s['edge'] in ('top', 'bottom')]
+    down = [(r, s) for r, s in links if s['edge'] in ('left', 'right')]
+    if not across or not down:
+        return origin
+    screen, span = across[0]
+    other, side = down[0]
+    cx, limit_y = dock_phone(screen, dict(phone, **span))
+    limit_x, cy = dock_phone(other, dict(phone, **side))
+    return ((max if side['edge'] == 'right' else min)(cx, limit_x),
+            (max if span['edge'] == 'bottom' else min)(cy, limit_y))
+
+
+def segment(rect, side, start, end):
+    x, y, w, h = rect
+    if side in ('top', 'bottom'):
+        cy = y if side == 'top' else y + h
+        return (x + start * w, cy), (x + end * w, cy)
+    cx = x if side == 'left' else x + w
+    return (cx, y + start * h), (cx, y + end * h)
+
+
+def phone_drop(screens, phone, x, y):
+    """Find the closest local edge and project the phone's face onto its span."""
+    candidates = []
+    for r in screens:
+        if r['role'] != 'local':
+            continue
+        for side in BOUNDARY_NAMES:
+            horizontal = side in ('top', 'bottom')
+            axis = 'width' if horizontal else 'height'
+            length = r[axis]
+            span = min(1., phone[axis] / length)
+            pos = (x - r['x'] if horizontal else y - r['y']) / length
+            start = max(0., min(1. - span, pos - span / 2))
+            profile = dict(phone, output=r['name'], edge=side, start=round(start, 6), end=round(start + span, 6))
+            px, py = dock_phone(r, profile)
+            distance = math.hypot(x - px - phone['width'] / 2, y - py - phone['height'] / 2)
+            candidates.append((distance, profile))
+    return min(candidates, key=lambda pair: pair[0])[1] if candidates else phone
+
+
 class LayoutDraft:
     def __init__(self, local, peer):
         self.local = copy.deepcopy(local)
@@ -214,9 +292,11 @@ def rounded(cr, x, y, w, h, r):
 class ScreenCanvas(Gtk.DrawingArea):
     __gsignals__ = {'layout-changed': (GObject.SignalFlags.RUN_FIRST, None, ())}
 
-    def __init__(self, editable=False):
+    def __init__(self, editable=False, phone_editable=False):
         super().__init__()
         self.editable = editable
+        self.phone_editable = phone_editable
+        self.phone = self.peer_entry = self.local = self.phone_hit = self.phone_origin = None
         self.draft = None
         self.last_selection = None
         self.peer_name = _("Other computer")
@@ -234,12 +314,21 @@ class ScreenCanvas(Gtk.DrawingArea):
         self.connect('button-release-event', self.release)
         self.get_accessible().set_name(_("Screen connection layout"))
         self.set_tooltip_text(_("Drag the other computer's screens to adjust the selected connection.") if editable else _("The keyboard and gestures follow the pointer across the highlighted edges."))
+        if phone_editable:
+            self.set_tooltip_text(_("Drag the phone to a free edge of a local display."))
+
+    def set_phone(self, phone, peer_entry=None):
+        if self.phone != phone or self.peer_entry != peer_entry:
+            self.phone = copy.deepcopy(phone)
+            self.peer_entry = copy.deepcopy(peer_entry)
+            self.queue_draw()
 
     def set_desktops(self, local, peer, peer_name=N_("Other computer")):
+        self.local = local
         self.peer_name = _(peer_name)
         if self.draft:
             self.last_selection = self.draft.selected_id
-        if local and peer and local.get('outputs') and peer.get('outputs'):
+        if local and peer and local.get('outputs') and peer.get('outputs') and (desktop_edges(local) or desktop_edges(peer)):
             self.draft = LayoutDraft(local, peer)
             if self.editable and self.last_selection in self.draft.connection_ids():
                 self.draft.select(self.last_selection)
@@ -271,20 +360,33 @@ class ScreenCanvas(Gtk.DrawingArea):
             for y in range(18, height, 22):
                 cr.arc(x, y, .8, 0, math.pi * 2)
                 cr.fill()
-        if self.draft is None:
+        self.phone_hit = None
+        if self.draft:
+            rects = self.draft.rectangles()
+            local = self.draft.local
+        elif self.local and self.local.get('outputs') and self.phone:
+            local = self.local
+            rects = [dict(o, name=k, selected=k == self.phone['output'], role='local')
+                     for k, o in local['outputs'].items()]
+        else:
             self.text(cr, _("Your screens will appear when connected"), 25, height / 2 - 22, width - 50, 14, weight=True)
             self.text(cr, _("Complete the connection settings on both computers."), 25, height / 2 + 12, width - 50)
             return False
-        rects = self.draft.rectangles()
+        displays = list(rects)
+        anchor = next((r for r in rects if self.phone and r['role'] == 'local' and r['name'] == self.phone['output']), None)
+        if anchor:
+            links = list(phone_links(rects, self.phone, self.peer_entry))
+            px, py = self.phone_origin or phone_position(anchor, self.phone, links)
+            displays.append(dict(self.phone, x=px, y=py))
         if not self.drag:
-            x0, y0 = min(r['x'] for r in rects), min(r['y'] for r in rects)
-            x1, y1 = max(r['x'] + r['width'] for r in rects), max(r['y'] + r['height'] for r in rects)
+            x0, y0 = min(r['x'] for r in displays), min(r['y'] for r in displays)
+            x1, y1 = max(r['x'] + r['width'] for r in displays), max(r['y'] + r['height'] for r in displays)
             scale = min((width - 88) / max(1, x1 - x0), (height - 68) / max(1, y1 - y0))
             self.transform = (scale, (width - (x1 - x0) * scale) / 2 - x0 * scale, (height - (y1 - y0) * scale) / 2 - y0 * scale)
         scale, ox, oy = self.transform
         self.hit_rects = []
         centers = {}
-        identifiers = self.draft.connection_ids()
+        identifiers = [e['id'] for e in local['edges']]
         for r in rects:
             x, y, w, h = r['x'] * scale + ox, r['y'] * scale + oy, r['width'] * scale, r['height'] * scale
             self.hit_rects.append((x, y, w, h, r['role']))
@@ -302,21 +404,16 @@ class ScreenCanvas(Gtk.DrawingArea):
                 self.text(cr, r['name'], x + 5, y + h / 2 + 3, w - 10, 9)
             elif w > 45 and h > 40:
                 self.text(cr, r['name'], x + 4, y + h / 2 - 8, w - 8, 9)
-            node = self.draft.local if r['role'] == 'local' else self.draft.peer
+            node = local if r['role'] == 'local' else self.draft.peer
             for edge in node['edges']:
                 if edge['output'] != r['name']:
                     continue
                 b = edge['boundary']
-                if b['edge'] in ('top', 'bottom'):
-                    yy = y if b['edge'] == 'top' else y + h
-                    begin, end = (x + w * b['start'], yy), (x + w * b['end'], yy)
-                else:
-                    xx = x if b['edge'] == 'left' else x + w
-                    begin, end = (xx, y + h * b['start']), (xx, y + h * b['end'])
+                begin, end = segment((x, y, w, h), b['edge'], b['start'], b['end'])
                 index = identifiers.index(edge['id'])
                 color = EDGE_COLORS[index % len(EDGE_COLORS)]
                 cr.set_source_rgb(*color)
-                cr.set_line_width(4 if edge['id'] == self.draft.selected_id else 2)
+                cr.set_line_width(4 if self.draft and edge['id'] == self.draft.selected_id else 2)
                 cr.set_line_cap(1)
                 cr.move_to(*begin)
                 cr.line_to(*end)
@@ -344,9 +441,49 @@ class ScreenCanvas(Gtk.DrawingArea):
             cr.line_to(*b)
             cr.stroke()
             cr.set_dash([])
+        if anchor:
+            x, y = px * scale + ox, py * scale + oy
+            w, h = self.phone['width'] * scale, self.phone['height'] * scale
+            self.phone_hit = x, y, w, h, rects
+            accent = (.77, .68, 1.)
+            rounded(cr, x, y, w, h, 8)
+            cr.set_source_rgb(.23, .18, .36)
+            cr.fill_preserve()
+            cr.set_line_width(2)
+            cr.set_source_rgb(*accent)
+            cr.stroke()
+            cr.set_line_cap(1)
+            for screen, span in links:
+                rect = (ox + screen['x'] * scale, oy + screen['y'] * scale,
+                        screen['width'] * scale, screen['height'] * scale)
+                side = span['edge']
+                desktop_end = segment(rect, side, span['start'], span['end'])
+                phone_end = segment((x, y, w, h), OPPOSITE[side], .08, .92)
+                cr.set_source_rgb(*accent)
+                cr.set_line_width(4)
+                for a, b in (desktop_end, phone_end):
+                    cr.move_to(*a)
+                    cr.line_to(*b)
+                    cr.stroke()
+                cr.set_line_width(2)
+                cr.set_dash([3, 5])
+                for draw, (a, b) in ((cr.move_to, desktop_end), (cr.line_to, phone_end)):
+                    draw((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                cr.stroke()
+                cr.set_dash([])
+            if min(w, h) >= 20:
+                cr.move_to(x + w * .36, y + h - 5)
+                cr.line_to(x + w * .64, y + h - 5)
+                cr.stroke()
+            self.text(cr, _("Phone"), x + w / 2 - 55, y + h + 6, 110, 10, accent, True)
         return False
 
     def press(self, widget, event):
+        if self.phone_editable and self.phone_hit and event.button == 1:
+            x, y, w, h, rects = self.phone_hit
+            if x <= event.x <= x + w and y <= event.y <= y + h:
+                self.drag = (event.x - x, event.y - y, rects)
+                return True
         if not self.editable or not self.draft or event.button != 1:
             return False
         if any(role == 'peer' and x <= event.x <= x + w and y <= event.y <= y + h for x, y, w, h, role in self.hit_rects):
@@ -360,14 +497,27 @@ class ScreenCanvas(Gtk.DrawingArea):
         if not self.drag:
             return False
         x, y, origin = self.drag
-        scale = self.transform[0]
-        self.draft.free_origin = (origin[0] + (event.x - x) / scale, origin[1] + (event.y - y) / scale)
+        scale, ox, oy = self.transform
+        if self.phone_editable:
+            self.phone_origin = ((event.x - x - ox) / scale, (event.y - y - oy) / scale)
+        else:
+            self.draft.free_origin = (origin[0] + (event.x - x) / scale, origin[1] + (event.y - y) / scale)
         self.queue_draw()
         return True
 
     def release(self, widget, event):
         if not self.drag:
             return False
+        if self.phone_editable:
+            _, _, rects = self.drag
+            self.drag = None
+            if self.phone_origin:
+                x, y = self.phone_origin
+                self.phone_origin = None
+                self.phone = phone_drop(rects, self.phone, x + self.phone['width'] / 2, y + self.phone['height'] / 2)
+                self.queue_draw()
+                self.emit('layout-changed')
+            return True
         origin = self.draft.origin()
         self.drag = None
         self.draft.finish_drag(*origin)

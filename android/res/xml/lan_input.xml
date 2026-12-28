@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/lan_accessibility_description"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:packageNames="org.niribridge.android"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="false"
+    android:canRequestFilterKeyEvents="false"
+    android:canTakeScreenshot="false"
+    android:isAccessibilityTool="false"/>

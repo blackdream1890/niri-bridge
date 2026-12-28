@@ -5,7 +5,7 @@
 ## 环境
 
 - 当前验证平台：Ubuntu 26.04、Niri 26.04。
-- 固定 Rust 工具链：1.98.1，通过 rustup 与 `rust-toolchain.toml` 选择。
+- 固定 Rust 工具链：1.101.0，通过 rustup 与 `rust-toolchain.toml` 选择。
 - Wayland 客户端使用 Rust 后端，当前工程不要求安装 Wayland、libinput 或 libudev 的开发头文件。
 - `doctor` 的 portal 元数据检查使用 `busctl`，禁用自动启动目标服务和交互授权。
 

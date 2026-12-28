@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const VERSION: u16 = 5;
+pub const MULTI_VERSION: u16 = 6;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -148,6 +149,9 @@ impl EdgePosition {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Message {
+    Phone {
+        frame: crate::phone::Frame,
+    },
     Desktop {
         info: crate::control::Desktop,
     },
@@ -189,8 +193,12 @@ impl Message {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Desktop { info } => info.validate()?,
+            Self::Phone { frame } => frame.validate()?,
             Self::Layout { message } => message.validate()?,
-            Self::Hello { version } => ensure!(*version == VERSION, "Unsupported protocol version"),
+            Self::Hello { version } => ensure!(
+                matches!(*version, VERSION | MULTI_VERSION),
+                "Unsupported protocol version"
+            ),
             Self::Touchpads { devices } => {
                 ensure!(devices.len() <= 4, "Too many touchpads");
                 for descriptor in devices {
@@ -316,7 +324,7 @@ mod tests {
         );
         assert!(
             Message::Hello {
-                version: VERSION + 1
+                version: MULTI_VERSION + 1
             }
             .validate()
             .is_err()

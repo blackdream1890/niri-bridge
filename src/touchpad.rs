@@ -172,7 +172,7 @@ impl Descriptor {
     fn slots(&self) -> usize {
         (self.axes.iter().find(|a| a.code == SLOT).unwrap().maximum + 1) as usize
     }
-    fn validate_frame(&self, frame: &[Event]) -> Result<()> {
+    pub(crate) fn validate_frame(&self, frame: &[Event]) -> Result<()> {
         validate_frame(frame)?;
         for event in frame {
             match event.kind {
@@ -819,6 +819,11 @@ impl Router {
             })
             .collect::<Vec<_>>();
         futures_util::future::select_all(waiting).await.0
+    }
+    // The next remote destination needs the current slots, without a
+    // transient handoff to the local compositor.
+    pub(crate) fn resnapshot(&mut self) {
+        self.remote = false;
     }
     pub fn route(&mut self, remote: bool) -> Result<Vec<CapturedFrame>> {
         if self.remote == remote {

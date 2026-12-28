@@ -9,10 +9,12 @@ import hashlib
 import ipaddress
 import os
 from pathlib import Path
+import re
 import socket
 import stat
 import subprocess
 import tempfile
+import time
 
 ERRORS = {
     'desktop_authorization_pending': N_("Approve pointer control in the desktop authorization dialog to connect."),
@@ -45,6 +47,7 @@ ERRORS = {
     'input_path_invalid': N_("The input device path is unavailable. Select the device again from the list."),
     'address_invalid': N_("The address or port is invalid. Check it and try again."),
     'peer_address_required': N_("Enter the other computer's actual IP address or hostname. 0.0.0.0 and :: are only for waiting for a connection."),
+    'phone_fingerprint': N_("Enter the first 32 or all 64 hexadecimal digits of the phone certificate fingerprint."),
     'firewall_peer_invalid': N_("Enter one LAN IPv4 address, such as 192.168.1.20. Copy it from the other computer's Local address field; do not include a port or address range."),
     'firewall_listen_required': N_("Choose Wait for the other computer to connect and save the local settings before allowing LAN access."),
     'firewall_route_changed': N_("The LAN connection changed. Check both computers' local addresses and prepare the permission again."),
@@ -103,6 +106,14 @@ def lan_peer_address(value):
     except (ValueError, AttributeError):
         pass
     raise OperationError('firewall_peer_invalid')
+
+
+def phone_peer(host, fingerprint):
+    host = lan_peer_address(host)
+    fingerprint = ''.join(fingerprint.split()).replace(':', '').replace('-', '').lower()
+    if not re.fullmatch(r'(?:[a-f0-9]{32}|[a-f0-9]{64})', fingerprint):
+        raise OperationError('phone_fingerprint')
+    return host, fingerprint
 
 
 class Model:
@@ -167,6 +178,32 @@ class Model:
                                '--property=ActiveState', '--property=SubState', '--property=UnitFileState', '--property=MainPID', '--property=ExecMainStatus', '--property=ExecMainCode'])
         return dict(line.split('=', 1) for line in output.splitlines() if '=' in line)
 
+    def pair_phone(self, transport, host='', fingerprint=''):
+        args = [self.binary, 'phone-pair', '--config', str(self.config)]
+        if transport == 'lan':
+            host, fingerprint = phone_peer(host, fingerprint)
+            args += ['--lan', host, '--fingerprint', fingerprint]
+        elif transport == 'adb':
+            args.append('--adb')
+        elif transport != 'usb':
+            raise OperationError()
+        self.command(args, timeout=10)
+
+    def phone_status(self):
+        try:
+            path = Path(self.control_path).with_name('phone.json')
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or not 0 <= time.time() - info.st_mtime < 3):
+                    return {}
+                value = json.loads(stream.read(4096))
+                if isinstance(value, dict) and isinstance(value.get('status'), str):
+                    return value
+        except (OSError, ValueError, RecursionError):
+            pass
+        return {}
+
     def poll(self):
         service = self.service()
         try:
@@ -178,6 +215,7 @@ class Model:
         unmanaged = bool(status and str(status.get('pid', '')) != service.get('MainPID', ''))
         startup = self.service('niri-bridge-ui.service').get('UnitFileState')
         return {'service': service, 'status': status, 'unmanaged': unmanaged,
+                'phone_status': self.phone_status() if service.get('ActiveState') == 'active' and not unmanaged else {},
                 'autostart': startup in ('enabled', 'enabled-runtime')}
 
     def load(self):
