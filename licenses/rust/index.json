@@ -1380,9 +1380,9 @@
       ],
       "repository": "https://github.com/z-galaxy/zbus/",
       "upstream_notices": [
-        "upstream/zbus-6.9.0/LICENSE"
+        "upstream/zbus-6.11.1/LICENSE"
       ],
-      "version": "6.9.0"
+      "version": "6.11.1"
     },
     {
       "declared_license": "MIT",
@@ -1392,9 +1392,9 @@
       ],
       "repository": "https://github.com/z-galaxy/zbus/",
       "upstream_notices": [
-        "upstream/zbus_macros-6.9.0/LICENSE"
+        "upstream/zbus_macros-6.11.1/LICENSE"
       ],
-      "version": "6.9.0"
+      "version": "6.11.1"
     },
     {
       "declared_license": "MIT",
@@ -1404,9 +1404,9 @@
       ],
       "repository": "https://github.com/z-galaxy/zbus/",
       "upstream_notices": [
-        "upstream/zbus_utils-6.2.0/LICENSE"
+        "upstream/zbus_utils-6.2.2/LICENSE"
       ],
-      "version": "6.2.0"
+      "version": "6.2.2"
     },
     {
       "declared_license": "MIT",
@@ -1453,21 +1453,21 @@
       ],
       "repository": "https://github.com/z-galaxy/zocket",
       "upstream_notices": [
-        "upstream/zocket-0.2.2/LICENSE"
+        "upstream/zocket-0.3.0/LICENSE"
       ],
-      "version": "0.2.2"
+      "version": "0.3.0"
     },
     {
       "declared_license": "MIT",
       "name": "zruntime",
       "notices": [
-        "MIT-ec2e030f7cd75edb.txt"
+        "MIT-37b53ea2c31ebb1b.txt"
       ],
       "repository": "https://github.com/z-galaxy/zruntime",
       "upstream_notices": [
-        "upstream/zruntime-0.2.5/LICENSE"
+        "upstream/zruntime-0.3.1/LICENSE"
       ],
-      "version": "0.2.5"
+      "version": "0.3.1"
     }
   ],
   "target": "x86_64-unknown-linux-gnu"

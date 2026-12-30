@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.2.1
+## 1.2.2
+
+- Update zbus to 6.11.1 for RUSTSEC-2026-0740. The first packaged desktop release of the 1.2 series includes the shared desk features below and pairs with Android 1.2.0.
+
+## 1.2.1 (source tag only)
 
 - Fix the Android setup link in the Chinese desk guide bundled with desktop installations. The desktop packages include the shared desk features listed below.
 - Keep the signed Android 1.2.0 companion and keyboard helper unchanged. Existing Android 1.2.0 installations require no update.
