@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.2.0
+## 1.2.1
+
+- Fix the Android setup link in the Chinese desk guide bundled with desktop installations. The desktop packages include the shared desk features listed below.
+- Keep the signed Android 1.2.0 companion and keyboard helper unchanged. Existing Android 1.2.0 installations require no update.
+
+## 1.2.0 (source tag only)
 
 - Arrange Niri computers and Android phones or tablets together on saved desks. Keep pair mode available.
 - Route a single input source across multiple authenticated computers and Android receivers. Match Android returns by position within the contacted edge.
