@@ -89,8 +89,19 @@ pub fn client_config(local: &Identity, peer: CertificateDer<'static>) -> Result<
 }
 
 pub fn server_config(local: &Identity, peer: CertificateDer<'static>) -> Result<Arc<ServerConfig>> {
+    server_for(local, vec![peer], vec![MULTI_ALPN.to_vec(), ALPN.to_vec()])
+}
+pub(crate) fn server_for(
+    local: &Identity,
+    peers: Vec<CertificateDer<'static>>,
+    protocols: Vec<Vec<u8>>,
+) -> Result<Arc<ServerConfig>> {
+    let mut trusted = RootCertStore::empty();
+    for peer in peers {
+        trusted.add(peer)?;
+    }
     let verifier = WebPkiClientVerifier::builder_with_provider(
-        Arc::new(roots(peer)?),
+        Arc::new(trusted),
         Arc::new(rustls::crypto::ring::default_provider()),
     )
     .build()?;
@@ -99,7 +110,7 @@ pub fn server_config(local: &Identity, peer: CertificateDer<'static>) -> Result<
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(verifier)
             .with_single_cert(vec![local.certificate.clone()], local.key.clone_key())?;
-    config.alpn_protocols = vec![MULTI_ALPN.to_vec(), ALPN.to_vec()];
+    config.alpn_protocols = protocols;
     Ok(Arc::new(config))
 }
 

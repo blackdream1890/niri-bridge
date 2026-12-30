@@ -577,8 +577,8 @@ fn encrypted_bridge_routes_both_directions_and_recovers() {
 }
 
 #[test]
-#[ignore = "requires Weston and Niri; demonstrates the virtual-keyboard shortcut limitation in isolation"]
-fn virtual_keyboard_does_not_trigger_niri_binding() {
+#[ignore = "requires Weston and Niri; checks virtual-keyboard shortcut handling in isolation"]
+fn virtual_keyboard_binding_behavior_matches_niri_in_isolation() {
     let desktop = Desktop::start();
     let mut client = Client::new(&desktop.display, true);
     wait_for(
@@ -588,12 +588,41 @@ fn virtual_keyboard_does_not_trigger_niri_binding() {
         },
         &[],
     );
+    let version = desktop.command("niri").arg("--version").output().unwrap();
+    assert!(version.status.success());
+    let version = String::from_utf8(version.stdout).unwrap();
+    let fired = desktop.runtime().join("shortcut-fired");
+    // A normal unbound key must reach the client on either compositor.
+    client.key(30, true);
+    client.key(30, false);
+    wait_for(
+        || {
+            client.pump();
+            client.saw_key(30, true)
+        },
+        &[],
+    );
     client.key(88, true);
     client.key(88, false);
-    client.pump();
-    assert!(client.saw_key(88, true));
-    thread::sleep(Duration::from_millis(100));
-    assert!(!desktop.runtime().join("shortcut-fired").exists());
+    if version
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|v| v == "26.12" || v.starts_with("26.12."))
+    {
+        wait_for(|| fired.exists(), &[]);
+        client.pump();
+        assert!(!client.saw_key(88, true));
+    } else {
+        wait_for(
+            || {
+                client.pump();
+                client.saw_key(88, true)
+            },
+            &[],
+        );
+        thread::sleep(Duration::from_millis(100));
+        assert!(!fired.exists());
+    }
     let marker = desktop.runtime().join("spawn-baseline");
     let out = desktop
         .command("niri")

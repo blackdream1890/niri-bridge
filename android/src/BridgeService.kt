@@ -278,7 +278,8 @@ class BridgeService : Service() {
                         .put("width", size.x).put("height", size.y).put("rotation", screen.rotation * 90)
                         .put("active", s.active).put("exit", s.exit ?: JSONObject.NULL)
                         .put("overlay", overlayShown).put("test", test != null)
-                    if (lan) msg.put("multi", true).put("timed", true)
+                    if (lan) msg.put("multi", true).put("timed", true).put("projection", true)
+                    s.along?.let { msg.put("along", it) }
                     if (fixture) msg.put("fixture", true)
                     test?.appendCounts(msg)
                     identity.sign(msg, nonce, ++seq)
@@ -315,7 +316,8 @@ class BridgeService : Service() {
                     return@readFrames
                 }
                 val multiple = msg.has("edges")
-                require(msg.length() == extra + if (multiple) 5 else 4)
+                val projected = msg.has("map")
+                require(msg.length() == extra + (if (multiple) 5 else 4) + (if (projected) 1 else 0))
                 val nonce = msg.get("nonce") as String
                 require(nonce.length == 44 && Base64.encodeToString(
                     Base64.decode(nonce, Base64.NO_WRAP), Base64.NO_WRAP) == nonce)
@@ -330,9 +332,19 @@ class BridgeService : Service() {
                     (0 until edges.length()).map { edges.get(it) as String }.toSet()
                         .also { require(it.size == edges.length()) }
                 } else setOf(side)
+                val map = if (projected) {
+                    require(lan && active)
+                    val layout = msg.getJSONObject("map")
+                    val spans = layout.getJSONArray("spans")
+                    require(spans.length() in 1..16)
+                    Projection(layout.getInt("at"), (0 until spans.length()).map { i ->
+                        val span = spans.getJSONArray(i)
+                        Span(span.getString(0), span.getInt(1), span.getInt(2))
+                    })
+                } else null
                 synchronized(this) {
                     require(!stopped.get() && session === current)
-                    current.receive(active, side, allowedExits)
+                    current.receive(active, side, allowedExits, map)
                     if (lan) {
                         require(allowed())
                         if (old.active && !active) LanInput.end()

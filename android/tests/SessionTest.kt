@@ -71,6 +71,20 @@ fun main() {
     check(runCatching { state.snapshot() }.isFailure)
     check(runCatching { state.receive(false, "top") }.isFailure)
 
+    val mapped = Session { now }
+    mapped.receive(false, "top")
+    val map = Projection(400_000, listOf(Span("left", 0, 450_000), Span("left", 550_000, 1_000_000)))
+    mapped.receive(true, "left", setOf("left"), map)
+    now += 500
+    mapped.requestReturn("left", 500_000)
+    check(mapped.snapshot().exit == null)
+    mapped.requestReturn("left", 820_000)
+    check(mapped.snapshot().along == 820_000)
+    mapped.receive(false, "left")
+    check(mapped.snapshot().along == null && mapped.snapshot().projection == null)
+    check(!map.open("left", 450_000) && map.open("left", 1_000_000))
+    check(runCatching { Projection(1, listOf(Span("left", 0, 300), Span("left", 299, 400))) }.isFailure)
+
     val lan = Session { now }
     lan.receive(false, "top")
     lan.sent(1)

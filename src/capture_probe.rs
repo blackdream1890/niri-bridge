@@ -453,7 +453,8 @@ fn worker_internal(options: Vec<Options>, stream: Option<StreamContext>) -> Resu
             logical.height
         };
         let offset = (options.start * f64::from(length)).floor() as i32;
-        let extent = ((options.end - options.start) * f64::from(length)).floor() as u32;
+        // Quantize shared endpoints identically, avoiding gaps on adjacent spans.
+        let extent = (options.end * f64::from(length)).floor() as u32 - offset as u32;
         ensure!(
             extent >= 1,
             "Capture span is narrower than one logical pixel"

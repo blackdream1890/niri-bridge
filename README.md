@@ -2,13 +2,11 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Keep your keyboard and touchpad gestures with your pointer across Niri and KDE Plasma desktops.
+**NiriBridge 1.2.0** brings Niri computers, Android phones and tablets together in a [shared desk](docs/desks.md). Open **Screen connections**, drag each device into place and apply the preview. Keyboard and touchpad input follow the pointer through the adjoining screen edges. Each device renders its own content.
 
-NiriBridge shares keyboard, mouse and touchpad input between two Ubuntu Wayland computers running Niri or KDE Plasma. Each computer renders its own desktop. Move the pointer through a configured screen edge and the keyboard follows automatically; three-finger workspace switching and four-finger overview gestures follow the same destination.
+Pair mode remains available for Niri and KDE Plasma Wayland, with the original computer pairings and Android phone profiles.
 
-**NiriBridge 1.1.0 adds Android over the LAN.** Move the pointer between two paired desktops and one phone. Set each desktop’s entrance under **Android phone** and check both paths in **Screen connections**. Cross the phone’s left edge to reach a laptop on its left or the top edge to return to a monitor above it.
-
-Download the signed APK or the Android ZIP with the optional phone keyboard helper from [Releases](https://github.com/blackdream1890/niri-bridge/releases/tag/v1.1.0). See the [Android guide](https://github.com/blackdream1890/niri-bridge/blob/v1.1.0/android/README.md) for pairing, permissions and phone input methods. Some devices pause background apps briefly during window changes.
+Download the signed APK or the Android ZIP with the optional phone keyboard helper from [Releases](https://github.com/blackdream1890/niri-bridge/releases/tag/v1.2.0). See the [Android guide](https://github.com/blackdream1890/niri-bridge/blob/v1.2.0/android/README.md) for pairing, permissions and phone input methods. Some devices pause background apps briefly during window changes.
 
 **Version 1.0 remembers multiple paired computers.** Each keeps its
 certificate, fingerprint, address and screen connections. Choose one sharing
@@ -23,7 +21,7 @@ Version **1.0.0** is the first stable release for Ubuntu 26.04 on Linux x86_64. 
 
 ## Desktop interface
 
-Download the Ubuntu 26.04 amd64 **`.deb` package** from [GitHub Releases](https://github.com/blackdream1890/niri-bridge/releases) and verify it against `SHA256SUMS`. Open it with your package installer, or run `sudo apt install ./niri-bridge-1.1.0-ubuntu26.04-amd64.deb`. Ubuntu resolves the runtime dependencies. Then open **NiriBridge** from your application launcher.
+Download the Ubuntu 26.04 amd64 **`.deb` package** from [GitHub Releases](https://github.com/blackdream1890/niri-bridge/releases) and verify it against `SHA256SUMS`. Open it with your package installer, or run `sudo apt install ./niri-bridge-1.2.0-ubuntu26.04-amd64.deb`. Ubuntu resolves the runtime dependencies. Then open **NiriBridge** from your application launcher.
 
 The portable x86_64 archive remains available. After installing the [runtime dependencies](docs/setup.md), extract it and run as your desktop user:
 

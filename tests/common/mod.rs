@@ -135,14 +135,15 @@ impl Desktop {
             .filter_map(Result::ok)
             .map(|e| e.path())
             .filter(|p| {
+                // Newer Niri also publishes wayland-N-restricted. The
+                // compositor test fixture needs its ordinary wayland-N socket.
                 p.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("wayland-")
-                    && !p.to_string_lossy().ends_with(".lock")
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_prefix("wayland-"))
+                    .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
             })
             .collect();
-        assert_eq!(displays.len(), 1);
+        assert_eq!(displays.len(), 1, "{displays:?}");
         let display = displays.into_iter().next().unwrap();
 
         Self {

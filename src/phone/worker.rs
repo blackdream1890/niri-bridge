@@ -31,6 +31,8 @@ struct Heartbeat {
     test: bool,
     fixture: Option<bool>,
     multi: bool,
+    projection: bool,
+    along: Option<u32>,
     timed: bool,
     keys: u64,
     clicks: u64,
@@ -74,6 +76,10 @@ impl Heartbeat {
         if let Some(fixture) = self.fixture {
             signed.push_str(if fixture { "|true" } else { "|false" });
         }
+        if let Some(at) = self.along {
+            ensure!(at <= 1_000_000 && self.exit.is_some(), "bad exit position");
+            signed.push_str(&format!("|{at}"));
+        }
         signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_ASN1, &key[HEADER.len()..])
             .verify(signed.as_bytes(), &BASE64_STANDARD.decode(&self.sig)?)
             .map_err(|_| anyhow::anyhow!("invalid phone signature"))?;
@@ -86,7 +92,9 @@ struct Shared {
     state: Heartbeat,
     updated: Option<Instant>,
     active: Option<Edge>,
-    secondary: Option<Edge>,
+    exits: Vec<Edge>,
+    map: Option<serde_json::Value>,
+    along: Option<u32>,
     returned: Option<Edge>,
     pending: VecDeque<(Instant, Report)>,
     stop: bool,
@@ -129,6 +137,9 @@ pub(super) struct Worker {
 }
 impl Worker {
     pub fn spawn(dir: &Path, device: Device, cfg: &Config) -> Self {
+        Self::with_pin(dir.join("phone-identity.json"), device, cfg)
+    }
+    pub(super) fn with_pin(pin: std::path::PathBuf, device: Device, cfg: &Config) -> Self {
         let shared = Guard::default();
         let worker = Self {
             device: device.clone(),
@@ -136,7 +147,7 @@ impl Worker {
         };
         let cert = cfg.certificate.clone();
         let key = cfg.private_key.clone();
-        let pin = dir.join("phone-identity.json");
+
         thread::spawn(move || {
             while !shared.lock().unwrap().stop {
                 let result = Wire::open(&device, &cert, &key).and_then(|mut wire| {
@@ -183,13 +194,31 @@ impl Worker {
         )
     }
     pub fn start(&self, edge: Edge, secondary: Option<Edge>) -> bool {
+        self.start_with_exits(edge, secondary.into_iter().collect(), None)
+    }
+    pub(super) fn projected(&self) -> bool {
+        self.shared.lock().unwrap().state.projection
+    }
+    pub(super) fn along(&self) -> Option<u32> {
+        self.shared.lock().unwrap().along
+    }
+    pub(super) fn start_with_exits(
+        &self,
+        edge: Edge,
+        mut exits: Vec<Edge>,
+        map: Option<serde_json::Value>,
+    ) -> bool {
         let mut s = self.shared.lock().unwrap();
         if !s.ready() || s.pause_if_stale() || s.active.is_some() || s.state.exit.is_some() {
             return false;
         }
         s.returned = None;
         s.interrupted = false;
-        s.secondary = secondary.filter(|side| *side != edge);
+        s.map = map;
+        s.along = None;
+        exits.retain(|side| *side != edge);
+        exits.insert(0, edge);
+        s.exits = exits;
         s.active = Some(edge);
         true
     }
@@ -275,10 +304,14 @@ fn session(wire: &mut Wire, shared: &Guard, d: &Device, pin: &Path) -> Result<()
             }
             {
                 let s = shared.lock().unwrap();
-                if let (Some(entry), Some(other)) = (requested, s.secondary)
-                    && s.state.multi
+                if requested.is_some()
+                    && s.state.projection
+                    && let Some(map) = &s.map
                 {
-                    message["edges"] = serde_json::json!([entry, other]);
+                    message["map"] = map.clone();
+                }
+                if requested.is_some() && s.exits.len() > 1 && s.state.multi {
+                    message["edges"] = serde_json::json!(s.exits);
                 }
             }
             let mut payload = serde_json::to_vec(&message)?;
@@ -338,13 +371,14 @@ fn session(wire: &mut Wire, shared: &Guard, d: &Device, pin: &Path) -> Result<()
                     || hb.width != s.state.width
                     || hb.height != s.state.height)
             {
+                s.along = hb.along;
                 s.returned = hb
                     .exit
                     .as_ref()
                     .and_then(|v| {
                         serde_json::from_value::<Edge>(serde_json::Value::String(v.clone())).ok()
                     })
-                    .filter(|&e| Some(e) == s.active || Some(e) == s.secondary);
+                    .filter(|&e| s.exits.contains(&e));
                 s.cancel();
             }
             s.state = hb;

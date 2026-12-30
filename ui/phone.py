@@ -112,6 +112,10 @@ def read_private(path):
 
 def save_document(path, expected, document):
     validate(document)
+    return save_private(path, expected, document)
+
+
+def save_private(path, expected, document):
     data = (json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode()
     if len(data) > 65536:
         raise ValueError

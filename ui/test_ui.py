@@ -1521,5 +1521,139 @@ class WidgetTests(unittest.TestCase):
 
 
 
+
+class DesktopCombinationTests(unittest.TestCase):
+    def test_screen_groups_on_every_side(self):
+        from itertools import product
+        from desk import group, arrange, validate_map, reorder, device_groups, SIDES, seams
+        types = routes = 0
+        for pcs in range(1, 4):
+            for counts in product((1, 2), repeat=pcs):
+                for android in range(3):
+                    types += 1
+                    for portrait in (True, False):
+                        groups = []
+                        for i, count in enumerate(counts):
+                            outputs = {'eDP-1': dict(x=0, y=0, width=1920, height=1200)}
+                            if count == 2:
+                                outputs['DP-1'] = dict(x=-1490, y=-530, width=1489, height=2648)
+                            groups.append(group(str(i)*64, 'Laptop', outputs))
+                        for i in range(android):
+                            w, h = ((354, 780), (820, 1200))[i]
+                            if not portrait:
+                                w, h = h, w
+                            groups.append(group('m-'+str(i)*32, 'Android', {'Android': dict(x=0, y=0, width=w, height=h)}))
+                        if len(groups) == 1:
+                            with self.assertRaises(ValueError):
+                                validate_map(groups[0])
+                            continue
+                        result = arrange(groups)
+                        validate_map(result)
+                        for item in groups:
+                            for anchor in groups:
+                                if item is anchor:
+                                    continue
+                                for side in SIDES:
+                                    updated = reorder(result, item[0]['id'], anchor[0]['id'], side)
+                                    validate_map(updated)
+                                    self.assertTrue(any({left['id'], right['id']} == {item[0]['id'], anchor[0]['id']}
+                                                        for left, _, right, _, _ in seams(updated)))
+                                    for key, displays in device_groups(updated).items():
+                                        before = device_groups(result)[key]
+                                        self.assertEqual(len(set((a['x']-b['x'], a['y']-b['y'])
+                                                                 for a, b in zip(displays, before))), 1)
+                                    routes += 1
+        self.assertEqual(types, 42)
+        self.assertEqual(routes, 3200)
+
+    def test_detect_rotation_does_not_move_an_absent_computer(self):
+        from desk import fit_detected, validate_map
+        phone = 'm-' + 'c'*32
+        def tile(key, x, w):
+            return dict(id=key, label='screen', x=x, y=0, width=w, height=128,
+                        output='Android' if key == phone else 'eDP-1')
+        screens = [tile('a'*64, 0, 128), tile(phone, 128, 64), tile('b'*64, 192, 64)]
+        validate_map(screens)
+        preview = fit_detected(screens, {}, {phone: ('reposition', 128, 64)})
+        self.assertIn(screens[0], preview)
+        self.assertIn(screens[2], preview)
+        self.assertEqual(next(s['width'] for s in preview if s['id'] == phone), 128)
+
+    def test_reordered_member_preview_retains_wire_order(self):
+        from desk import ordered_positions
+        a = dict(id='a', output='eDP-1', x=0, y=0)
+        b = dict(id='b', output='eDP-1', x=1920, y=0)
+        self.assertEqual(ordered_positions([a, b], [dict(b, x=0), dict(a, x=1920)]), [[1920, 0], [0, 0]])
+        self.assertIsNone(ordered_positions([a, b], [a, a]))
+        self.assertIsNone(ordered_positions([a, b], [dict(b, output='DP-2'), a]))
+
+    def test_mobile_screen_split_and_blank_gaps(self):
+        from desk import seams, validate_map, snap, fit_detected
+        def screen(key, x, y, width, height):
+            return dict(id=key, label='Screen', output='Android' if key.startswith('m-') else 'eDP-1',
+                        x=x, y=y, width=width, height=height)
+        key = 'm-'+'f'*32
+        a, b, phone = screen('a'*64, 0, 0, 2048, 1280), screen('b'*64, 128, 1280, 1920, 1200), screen(key, 2048, 890, 354, 780)
+        screens = [a, b, phone]
+        validate_map(screens)
+        self.assertEqual(len(list(seams(screens))), 3)
+        for dx in (-1, 1):
+            with self.assertRaises(ValueError):
+                validate_map([a, b, dict(phone, x=phone['x']+dx)])
+        new = snap(screens, key, 1, 0)
+        self.assertEqual(new[-1]['x'], 2048)
+        self.assertEqual(screens, [a, b, phone])
+        turned = fit_detected(screens, {}, {key: ('ready', 2800, 1272)})
+        validate_map(turned)
+        self.assertEqual(turned[-1]['width'], 780)
+        self.assertEqual(turned[-1]['x'], 2048)
+
+    def test_shared_desk_preview_and_switch(self):
+        from desk import validate
+        from phone import save_private
+        model = FakeModel()
+        self.addCleanup(model.directory.cleanup)
+        config = model.data['config']
+        a, b = [config[k]['fingerprint'] for k in ('identity', 'peer')]
+        screens = [dict(id=k, label=name, x=1920*i, y=0, width=1920, height=1200, output='eDP-1')
+                   for i, (k, name) in enumerate(((a, 'Desktop'), (b, 'Laptop')))]
+        profile = dict(name='Home', hub=a, members=[a, b], screens=screens, android={}, address='0.0.0.0:42420')
+        doc = dict(version=1, selected='Home', profiles=[profile])
+        validate(doc)
+        path = model.config.with_name('desks.json')
+        raw = save_private(path, None, doc)
+        model.data['status'].update(desk=dict(screens=screens, token='current', revision=7,
+                                               displays={}, phones={}, online=[a,b], shared_edit=True))
+        with mock.patch('app.Window.setup_tray'):
+            win = Window(None, model)
+        self.addCleanup(win.destroy)
+        pump(lambda: win.info is not None and not win.busy)
+        panel = win.desks
+        self.assertTrue(panel.box.get_visible())
+        self.assertFalse(panel.original.get_visible())
+        self.assertEqual(win.overview_canvas.desk[0], screens)
+        panel.side.set_active_id('left')
+        panel.move()
+        self.assertTrue(panel.dirty)
+        self.assertEqual(model.actions, [])
+        self.assertEqual(panel.canvas.screens[1]['x'], -1920)
+        self.assertEqual(read_private(path), raw)
+        panel.discard()
+        self.assertEqual(panel.canvas.screens, screens)
+        panel.selector.set_active_id('')
+        self.assertFalse(panel.box.get_visible())
+        self.assertTrue(panel.apply.get_sensitive())
+        self.assertEqual(model.actions, [])
+        panel.discard()
+        panel.side.set_active_id('bottom')
+        panel.move()
+        model.rpc = mock.Mock(return_value={})
+        panel.commit()
+        pump(lambda: not win.busy)
+        self.assertEqual(model.rpc.call_args.args[0], dict(command='arrange_desk',revision=7,expected='current',
+                                                          positions=[[0,0],[0,1200]]))
+        self.assertEqual(model.actions, [])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

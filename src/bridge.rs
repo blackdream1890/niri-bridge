@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Desktop and phone bridge coordinator. Keyboard data is never formatted for logs.
+mod desk;
 mod waiting;
 use crate::{
     activity::{ActivityMonitor, ActivitySource},
@@ -225,6 +226,9 @@ async fn run_async(mut config: Config) -> Result<()> {
     let session_id = crate::session::current_id().await?;
     let mut monitor = Monitor::start(session_id);
     let local = Identity::load(&config.certificate, &config.private_key)?;
+    if let Some(profile) = desk::selected(&config)? {
+        return desk::run(&config, &local, &control, monitor.status.clone(), profile).await;
+    }
     let peer = crate::pairing::selected_certificate(&config)?;
     let client = transport::client_config(&local, peer.clone())?;
     let server = transport::server_config(&local, peer)?;
@@ -909,6 +913,7 @@ async fn coordinate_hub<
                                     Err(error)=>{let _=command.reply.send(Reply::failure(manager::error_code(&error)));}
                                 }
                             }
+                            control::Request::ArrangeDesk{..}=>{let _=command.reply.send(Reply::failure("settings_busy"));}
                             control::Request::Status=>{}
                         }
                     }

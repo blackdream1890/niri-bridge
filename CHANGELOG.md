@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Arrange Niri computers and Android phones or tablets together on saved desks. Keep pair mode available.
+- Route a single input source across multiple authenticated computers and Android receivers. Match Android returns by position within the contacted edge.
+- Keep inactive screens in place, handle rotation and reject stale shared edits. Reload saved positions after reconnection.
+- Keep network forwarding independent of virtual input setup. Discard delayed input and require the new destination to confirm readiness.
+
 ## 1.1.0
 
 - Add an optional Android LAN receiver with pinned mutual TLS, foreground approval and lock-screen release.

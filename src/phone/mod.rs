@@ -44,7 +44,7 @@ fn attached(d: &Device) -> bool {
         })
     })
 }
-fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+pub(crate) fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let meta = path.symlink_metadata()?;
     ensure!(
         meta.is_file()
@@ -712,6 +712,112 @@ impl Hub {
         {
             self.worker_finished();
         }
+    }
+}
+
+pub(crate) fn fixed(value: f64) -> u32 {
+    (value * 1_000_000.).round() as u32
+}
+
+/// A separate authenticated Android transport and pressed-state mapper per
+/// device. Pair-mode settings and the desktop TLS identity are never replaced.
+pub(crate) struct DeskPhone {
+    hub: Hub,
+    native: bool,
+}
+impl DeskPhone {
+    pub fn new(cfg: &Config, address: std::net::Ipv4Addr, pin: &str, native: bool) -> Result<Self> {
+        let dir = cfg
+            .source_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .context("missing desk directory")?;
+        let id = &pin[..32];
+        let mut device = Device {
+            vendor: 0,
+            product: 0,
+            serial: String::new(),
+            adb: false,
+            binding: id.into(),
+            lan: Some(address),
+            fingerprint: pin.into(),
+        };
+        let mut path = dir.join(format!("mobile-{id}.json"));
+        if let Ok(saved) = private_json::<Device>(&dir.join("phone-device.json"))
+            && saved.lan.is_some()
+            && saved.fingerprint.starts_with(id)
+        {
+            device.binding = saved.binding;
+            if saved.fingerprint.len() > pin.len() {
+                device.fingerprint = saved.fingerprint;
+            }
+            path = dir.join("phone-identity.json");
+        }
+        Ok(Self {
+            hub: Hub {
+                worker: Some(Worker::with_pin(path, device, cfg)),
+                ..Hub::default()
+            },
+            native,
+        })
+    }
+    fn worker(&self) -> &Worker {
+        self.hub.worker.as_ref().expect("fixed desk transport")
+    }
+    pub fn info(&self) -> (&'static str, u32, u32) {
+        self.worker().info()
+    }
+    pub fn start(
+        &mut self,
+        session: u64,
+        pads: &[Descriptor],
+        entry: Boundary,
+        fraction: f64,
+        exits: Vec<Boundary>,
+    ) -> bool {
+        let mut sides = Vec::new();
+        for b in &exits {
+            if !sides.contains(&b.edge) {
+                sides.push(b.edge);
+            }
+        }
+        let map = if self.worker().projected() {
+            let at = fixed(entry.start + fraction * (entry.end - entry.start))
+                .clamp(fixed(entry.start), fixed(entry.end) - 1);
+            let spans: Vec<_> = exits
+                .iter()
+                .map(|b| (b.edge, fixed(b.start), fixed(b.end)))
+                .collect();
+            Some(serde_json::json!({"at":at,"spans":spans}))
+        } else {
+            if sides.len() != exits.len() {
+                return false;
+            }
+            None
+        };
+        if !self.worker().start_with_exits(entry.edge, sides, map) {
+            return false;
+        }
+        self.hub.returned = None;
+        self.hub.exit = false;
+        self.hub.lease = Some(Lease::new(session, pads, self.native));
+        true
+    }
+    pub fn input(&mut self, event: InputEvent) {
+        self.hub.input(event)
+    }
+    pub fn ended(&mut self) -> Option<(Option<Edge>, Option<u32>)> {
+        if self.hub.busy() && !self.worker().active() {
+            self.hub.worker_finished();
+        }
+        self.hub
+            .exited()
+            .then(|| (self.hub.returned.take(), self.worker().along()))
+    }
+    pub fn stop(&mut self) {
+        self.hub.stop();
+        self.hub.returned = None;
+        self.hub.exit = false;
     }
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Activate the optional phone-side keyboard via one authorized USB device."""
+"""Activate the optional phone-side keyboard via one authorized debugging device."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -11,10 +11,11 @@ import time
 
 PACKAGE = 'org.niribridge.android'
 NAME = 'nb-phone-keys'
+TARGET = ['-d']
 
 
 def shell(command):
-    return subprocess.check_output(['adb', '-d', 'shell', command], timeout=12, text=True).strip()
+    return subprocess.check_output(['adb', *TARGET, 'shell', command], timeout=12, text=True).strip()
 
 
 def running():
@@ -24,13 +25,16 @@ def running():
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     here = Path(__file__).resolve().parent
-    local = here / 'niri-bridge-1.1.0-android.apk'
+    local = here / 'niri-bridge-1.2.0-android.apk'
     args.add_argument('--apk', type=Path, default=local if local.is_file() else here.parent / 'dist' / local.name,
                       help='Trusted local copy of the installed APK')
     args.add_argument('--stop', action='store_true', help='Stop only the NiriBridge keyboard helper')
+    args.add_argument('--serial', help='Explicit authorized adb device (defaults to USB)')
     opts = args.parse_args()
+    if opts.serial:
+        TARGET[:] = ['-s', opts.serial]
     if shell('id -u') != '2000':
-        raise SystemExit('Use a non-root Android USB debugging connection.')
+        raise SystemExit('Use a non-root Android debugging connection.')
     if opts.stop:
         for pid in running():
             if shell(f'cat /proc/{pid}/cmdline | tr "\\000" "\\n" | head -1') != NAME:

@@ -4,6 +4,8 @@ English · [简体中文](README.zh-CN.md)
 
 NiriBridge for Android receives a single active keyboard and pointer session. The app uses native Android views, Kotlin 2.5.0 and Android Keystore. It targets Android 17 (API 37) and can be installed on Android 12 (API 31) and later. Test each phone before relying on keyboard shortcuts, gestures or background operation. The LAN keyboard depends on Android's accessibility input method APIs introduced in API 33.
 
+In NiriBridge 1.2, open **Screen connections** on the Niri host, select a desk and use **Devices** to add a phone or tablet. Verify the host separately on each Android device. Drag the device alongside a screen, preview and apply. The exit position selects the destination when multiple screens share a side.
+
 ## Local Wi-Fi
 
 1. Connect the phone and computer to the same trusted private network. Open NiriBridge on the phone, select **Local Wi-Fi**, then tap **Start sharing**. To permit connections from previously approved computers after a temporary disconnect, enable **Wait for trusted computers after disconnect** before starting. Android 17 asks for local network access. Allow notifications to keep the stop action visible.

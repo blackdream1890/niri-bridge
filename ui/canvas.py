@@ -351,6 +351,8 @@ class ScreenCanvas(Gtk.DrawingArea):
         PangoCairo.show_layout(cr, layout)
 
     def draw(self, widget, cr):
+        if getattr(self, "desk", None):
+            return self.desk_painter(self, cr, *self.desk)
         width, height = self.get_allocated_width(), self.get_allocated_height()
         cr.set_source_rgb(.063, .086, .126)
         rounded(cr, 0, 0, width, height, 12)

@@ -83,6 +83,8 @@ pub struct Snapshot {
     pub peer: Option<Desktop>,
     pub configuring: bool,
     pub capture_ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desk: Option<serde_json::Value>,
     pub safe_touchpad_release: bool,
 }
 impl Snapshot {
@@ -102,6 +104,7 @@ impl Snapshot {
             peer: None,
             configuring: false,
             capture_ready: false,
+            desk: None,
             safe_touchpad_release: true,
         }
     }
@@ -134,6 +137,12 @@ pub enum Request {
     Status,
     Release {
         #[serde(default)]
+        config_path: Option<PathBuf>,
+    },
+    ArrangeDesk {
+        revision: u64,
+        expected: String,
+        positions: Vec<[i32; 2]>,
         config_path: Option<PathBuf>,
     },
     ApplyLayout {
@@ -361,9 +370,9 @@ async fn serve(
         )?),
         _ => {
             let requested = match &request {
-                Request::Release { config_path } | Request::ApplyLayout { config_path, .. } => {
-                    config_path.as_ref()
-                }
+                Request::Release { config_path }
+                | Request::ArrangeDesk { config_path, .. }
+                | Request::ApplyLayout { config_path, .. } => config_path.as_ref(),
                 Request::Status => None,
             };
             let context_matches = match requested {

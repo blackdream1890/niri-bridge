@@ -14,7 +14,7 @@ import lifecycle
 from uninstall import safe_file, FIXED_FILES
 
 ROOT = Path(__file__).resolve().parent.parent
-UI_FILES = ['app.py', 'model.py', 'canvas.py', 'phone.py', 'tray.py', 'i18n.py', 'style.css',
+UI_FILES = ['app.py', 'model.py', 'canvas.py', 'phone.py', 'desk.py', 'tray.py', 'i18n.py', 'style.css',
             'locales/zh_CN.json', 'assets/niri-bridge.svg']
 MANIFEST = Path('share/niri-bridge/install-manifest.json')
 

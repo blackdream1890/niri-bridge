@@ -45,7 +45,8 @@ internal class Identity(lan: Boolean) {
         val payload = listOf(nonce, seq, msg.getBoolean("ready"), msg.getBoolean("active"),
             msg.getInt("width"), msg.getInt("height"), msg.getInt("rotation"),
             if (msg.isNull("exit")) "" else msg.getString("exit"), msg.getBoolean("test")).joinToString("|") +
-            if (msg.has("fixture")) "|" + msg.getBoolean("fixture") else ""
+            (if (msg.has("fixture")) "|" + msg.getBoolean("fixture") else "") +
+            (if (msg.has("along")) "|" + msg.getInt("along") else "")
         val signature = Signature.getInstance("SHA256withECDSA").run {
             initSign(key.privateKey)
             update(payload.toByteArray(Charsets.UTF_8))

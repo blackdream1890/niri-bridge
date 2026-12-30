@@ -65,7 +65,7 @@ private fun crossedEdge(
  */
 class LanInput : AccessibilityService() {
     private class Grant(val owner: LanInput, val session: Session, val edge: String,
-                        val onEdge: (String) -> Unit) {
+                        val onEdge: (String, Int?) -> Unit) {
         val pending = AtomicInteger()
         val entered = SystemClock.elapsedRealtime()
         val test = State.test
@@ -80,7 +80,7 @@ class LanInput : AccessibilityService() {
 
         fun available() = service != null
 
-        @Synchronized fun begin(edge: String, onEdge: (String) -> Unit) {
+        @Synchronized fun begin(edge: String, onEdge: (String, Int?) -> Unit) {
             val receiver = service ?: return
             val session = State.session ?: return
             val old = grant
@@ -137,11 +137,11 @@ class LanInput : AccessibilityService() {
             main.post { old.owner.clear(old) }
         }
 
-        @Synchronized private fun revoke(g: Grant, reason: String, issue: Int = R.string.test_report) {
+        @Synchronized private fun revoke(g: Grant, reason: String, issue: Int = R.string.test_report, along: Int? = null) {
             if (grant !== g) return
             if (reason == "stop" && g.test?.issue == 0) g.test.issue = issue
             end()
-            g.onEdge(reason)
+            g.onEdge(reason, along)
         }
     }
 
@@ -239,8 +239,9 @@ class LanInput : AccessibilityService() {
         entryRotation = screen.rotation
         entryDensity = resources.configuration.densityDpi
         entryOrientation = resources.configuration.orientation
-        x = width * when (g.edge) { "left" -> .1f; "right" -> .9f; else -> .5f }
-        y = height * when (g.edge) { "top" -> .1f; "bottom" -> .9f; else -> .5f }
+        val at = g.session.snapshot().projection?.let { it.entry / 1_000_000f } ?: .5f
+        x = width * when (g.edge) { "left" -> .1f; "right" -> .9f; else -> at }
+        y = height * when (g.edge) { "top" -> .1f; "bottom" -> .9f; else -> at }
         if (g.fixture) {
             g.setupStep = R.string.test_outside
             val area = fixtureBounds()
@@ -323,7 +324,11 @@ class LanInput : AccessibilityService() {
             if (!g.fixture && current == 0 && released == 0 &&
                 SystemClock.elapsedRealtime() - g.entered >= 450L) {
                 val side = crossedEdge(g.session.snapshot().exits, g.edge, x, y, width, height, dx, dy)
-                if (side != null) return revoke(g, side)
+                if (side != null) {
+                    val fraction = if (side == "left" || side == "right") y / height else x / width
+                    val at = (fraction * 1_000_000).toInt().coerceIn(0, 1_000_000)
+                    if (g.session.snapshot().projection?.open(side, at) != false) return revoke(g, side, along = at)
+                }
             }
         }
         // In the app's focused test panel, count packets without touching buttons.
