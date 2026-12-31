@@ -4,6 +4,7 @@
 use super::*;
 use crate::{manager::digest, touchpad::Descriptor};
 use std::collections::BTreeMap;
+mod discovery;
 mod layout;
 mod net;
 mod router;
@@ -135,6 +136,8 @@ enum Up {
         revision: u64,
     },
     Join {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_desk: Option<String>,
         members: BTreeSet<String>,
         outputs: Displays,
         pads: Vec<Descriptor>,
@@ -165,10 +168,13 @@ enum Up {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 enum Down {
+    DeskMismatch,
     Saved {
         ok: bool,
     },
     View {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_session: Option<u64>,
         view: View,
     },
     Pong {
@@ -234,15 +240,20 @@ pub(super) async fn run(
 ) -> Result<()> {
     ensure!(desktop::is_niri(), "multi-computer desks require Niri");
     let me = digest(&local.certificate);
+    let mut next_lookup = Instant::now();
     let shutdown = shutdown();
     tokio::pin!(shutdown);
     loop {
-        let ready = unlocked(&status);
+        let ready = *status.borrow_and_update() == Status::Unlocked;
         control.update(|s| {
             s.config_path = cfg.source_path.clone();
             s.peer_name = initial.name.clone();
             s.connection = if ready { "connecting" } else { "paused" }.into();
-            s.reason = (!ready).then(|| "session_locked".into());
+            if !ready {
+                s.reason = Some("session_locked".into());
+            } else if s.reason.as_deref() == Some("session_locked") {
+                s.reason = None;
+            }
             s.local_unlocked = ready;
             s.role = "local".into();
             s.capture_ready = false;
@@ -274,11 +285,18 @@ pub(super) async fn run(
                 });
                 tokio::select! {
                     Some(r)=tasks.join_next()=>r?,
-                    r=station::run(Box::new(b),&p,cfg,&me,control,status.clone())=>r,
+                    r=station::run(Box::new(b),true,&p,cfg,&me,control,status.clone())=>r,
                 }
             } else {
-                let link = timeout(Duration::from_secs(4), net::connect(&p, cfg, local)).await??;
-                station::run(link, &p, cfg, &me, control, status.clone()).await
+                let mut monitor = status.clone();
+                let (link, modern) = tokio::select! {
+                    changed=monitor.changed()=>{changed?;return Ok(())},
+                    result=net::connect_or_find(&p,cfg,local,&mut next_lookup)=>result?,
+                };
+                if !unlocked(&status) {
+                    return Ok(());
+                }
+                station::run(link, modern, &p, cfg, &me, control, status.clone()).await
             }
         };
         let r = tokio::select! {_=&mut shutdown=>return Ok(()),r=connected=>r};
@@ -287,6 +305,7 @@ pub(super) async fn run(
                 return Err(e);
             }
             let reason = match e.to_string().as_str() {
+                "desk_mismatch" => "desk_mismatch",
                 "stale input" => "delayed send",
                 "slow desk endpoint" => "delivery failed",
                 "desk input rejected" => "input validation",
@@ -304,7 +323,14 @@ pub(super) async fn run(
                 s.capture_ready = false;
                 s.desk = None;
                 s.role = "local".into();
-                s.reason = Some(connection_error_code(&e).into());
+                s.reason = Some(
+                    if reason == "desk_mismatch" {
+                        reason
+                    } else {
+                        connection_error_code(&e)
+                    }
+                    .into(),
+                );
             });
             tokio::select! {_=&mut shutdown=>return Ok(()),_=tokio::time::sleep(Duration::from_millis(900))=>{}}
         }

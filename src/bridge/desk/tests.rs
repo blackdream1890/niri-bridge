@@ -53,8 +53,11 @@ fn join(r: &mut Router, serial: u64, id: &str) -> mpsc::Receiver<(Instant, Down)
     r.join(
         id.into(),
         serial,
+        true,
         tx,
+        watch::channel(()).0,
         Up::Join {
+            expected_desk: Some("demo".into()),
             members: r.profile.members.clone(),
             outputs: outputs(),
             pads: vec![],
@@ -280,7 +283,10 @@ async fn three_identities_share_one_desk_over_two_independent_tls_links() -> Res
             let mut tries = 0;
             let client = loop {
                 match net::connect(&p, &cfg, id).await {
-                    Ok(c) => break c,
+                    Ok((c, modern)) => {
+                        assert!(modern);
+                        break c;
+                    }
                     Err(_) if tries < 10 => {
                         tries += 1;
                         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -299,6 +305,7 @@ async fn three_identities_share_one_desk_over_two_independent_tls_links() -> Res
             enqueue(
                 &tx,
                 Up::Join {
+                    expected_desk: Some("demo".into()),
                     members: p.members.clone(),
                     outputs: outputs(),
                     pads: vec![],
@@ -306,7 +313,7 @@ async fn three_identities_share_one_desk_over_two_independent_tls_links() -> Res
             )?;
             loop {
                 let (_, msg) = incoming.recv().await.context("missing desktop")?;
-                if matches!(msg,Down::View{view} if view.online.len()==endpoints.len()+1) {
+                if matches!(msg,Down::View{view,..} if view.online.len()==endpoints.len()+1) {
                     break;
                 }
             }
@@ -426,4 +433,216 @@ fn cold_device_setup_does_not_disconnect_other_members() {
     assert!(desk.grant.is_none());
     assert_eq!(desk.view.revision, revision);
     assert_eq!(desk.pcs.len(), 3);
+}
+
+#[test]
+fn a_remote_writer_failure_or_distant_departure_is_local_to_that_member() -> Result<()> {
+    for (legacy, closed) in [(false, false), (true, false), (false, true)] {
+        let mut p = demo();
+        let d = "d".repeat(64);
+        p.members.insert(d.clone());
+        p.screens.push(screen(&d, 5760, 0, 1920, 1200));
+        let mut r = Router::new(p, BTreeMap::new())?;
+        let (a, b, c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        let mut first = join(&mut r, 1, &a);
+        let mut second = join(&mut r, 2, &b);
+        let _third = join(&mut r, 3, &c);
+        let fourth = join(&mut r, 4, &d);
+        r.pcs.get_mut(&b).unwrap().modern = !legacy;
+        r.cross(&a, 0, "seam0", 0.25)?;
+        r.message(&b, Up::Ready { session: 1 })?;
+        let key = |pressed| Up::Input {
+            session: 1,
+            event: InputEvent::Key { code: 30, pressed },
+        };
+        r.message(&a, key(true))?;
+        if closed {
+            drop(fourth);
+            r.view
+                .phones
+                .insert("previous".into(), ("offline".into(), 0, 0));
+            r.refresh()?;
+        } else {
+            r.event(Event::Gone(d.clone(), 4))?;
+        }
+        assert!(!r.view.online.contains(&d));
+        if legacy {
+            assert!(r.grant.is_none());
+            assert!(
+                std::iter::from_fn(|| first.try_recv().ok())
+                    .any(|(_, m)| matches!(m, Down::Local { .. }))
+            );
+            continue;
+        }
+        assert_eq!(r.grant.as_ref().unwrap().session, 1);
+        r.message(&a, key(false))?;
+        assert_eq!(r.grant.as_ref().unwrap().seq, 2);
+        let mut keys = Vec::new();
+        let mut kept = false;
+        while let Ok((_, m)) = second.try_recv() {
+            match m {
+                Down::View {
+                    keep_session: Some(1),
+                    ..
+                } => kept = true,
+                Down::Input {
+                    session: 1,
+                    seq,
+                    event: InputEvent::Key { pressed, .. },
+                } => keys.push((seq, pressed)),
+                Down::Local { .. } => panic!("unrelated loss interrupted input"),
+                _ => (),
+            }
+        }
+        assert!(kept);
+        assert_eq!(keys, [(0, true), (1, false)]);
+        r.event(Event::Gone(c.clone(), 3))?;
+        assert!(r.grant.is_none(), "the destination lost an actual crossing");
+    }
+    Ok(())
+}
+
+#[test]
+fn stale_return_releases_both_ends_and_a_rediscovered_desk_must_match() -> Result<()> {
+    let mut r = Router::new(demo(), BTreeMap::new())?;
+    let (a, b) = ("a".repeat(64), "b".repeat(64));
+    let mut first = join(&mut r, 1, &a);
+    let (tx, _rx) = mpsc::channel(8);
+    r.join(
+        b.clone(),
+        2,
+        true,
+        tx,
+        watch::channel(()).0,
+        Up::Join {
+            expected_desk: Some("elsewhere".into()),
+            members: r.profile.members.clone(),
+            outputs: outputs(),
+            pads: vec![],
+        },
+    )?;
+    assert!(!r.pcs.contains_key(&b));
+    let mut second = join(&mut r, 3, &b);
+    r.cross(&a, 0, "seam0", 0.25)?;
+    r.message(&b, Up::Ready { session: 1 })?;
+    r.message(
+        &b,
+        Up::Cross {
+            revision: 0,
+            session: 1,
+            seam: "seam0".into(),
+            fraction: 0.5,
+        },
+    )?;
+    assert!(r.grant.is_none());
+    for rx in [&mut first, &mut second] {
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|(_, m)| matches!(m, Down::Local { landing: None }))
+        );
+    }
+    let legacy = serde_json::to_value(Down::View {
+        view: r.view,
+        keep_session: None,
+    })?;
+    assert!(legacy.get("keep_session").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_full_outbox_cannot_swallow_a_release_and_an_old_join_still_works() -> Result<()> {
+    let mut r = Router::new(demo(), BTreeMap::new())?;
+    let (a, b) = ("a".repeat(64), "b".repeat(64));
+    let mut first = join(&mut r, 1, &a);
+    let (tx, mut receiver) = mpsc::channel(4);
+    let (abort, interrupted) = watch::channel(());
+    let old_join = Up::Join {
+        expected_desk: None,
+        members: r.profile.members.clone(),
+        outputs: outputs(),
+        pads: vec![],
+    };
+    assert!(
+        serde_json::to_value(&old_join)?
+            .get("expected_desk")
+            .is_none()
+    );
+    r.join(b.clone(), 2, false, tx, abort, old_join)?;
+    assert!(r.pcs.contains_key(&b));
+    r.cross(&a, 0, "seam0", 0.25)?;
+    r.message(&b, Up::Ready { session: 1 })?;
+    r.message(
+        &a,
+        Up::Input {
+            session: 1,
+            event: InputEvent::Key {
+                code: 30,
+                pressed: true,
+            },
+        },
+    )?;
+    while r.pcs[&b].tx.capacity() > 0 {
+        r.tell(&b, Down::Pong { nonce: 1 })?;
+    }
+    r.release(None);
+    assert!(r.grant.is_none());
+    while receiver.try_recv().is_ok() {}
+    assert!(interrupted.has_changed()?);
+    assert!(
+        std::iter::from_fn(|| first.try_recv().ok())
+            .any(|(_, m)| matches!(m, Down::Local { landing: None }))
+    );
+    Ok(())
+}
+
+#[test]
+fn modern_direct_join_cannot_omit_or_change_the_desk_name() -> Result<()> {
+    let mut r = Router::new(demo(), BTreeMap::new())?;
+    let (a, b) = ("a".repeat(64), "b".repeat(64));
+    let _first = join(&mut r, 1, &a);
+    for name in [None, Some("other".into())] {
+        let (tx, _rx) = mpsc::channel(10);
+        r.join(
+            b.clone(),
+            2,
+            true,
+            tx,
+            watch::channel(()).0,
+            Up::Join {
+                expected_desk: name,
+                members: r.profile.members.clone(),
+                outputs: outputs(),
+                pads: vec![],
+            },
+        )?;
+        assert!(!r.pcs.contains_key(&b));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn wrong_desk_returns_an_actionable_reason_before_any_input() -> Result<()> {
+    let p = demo();
+    let (server, client) = tokio::io::duplex(65536);
+    let (bus, mut events) = mpsc::channel(4);
+    let (tx, up) = mpsc::channel(4);
+    let (down, mut received) = mpsc::channel(4);
+    enqueue(
+        &tx,
+        Up::Join {
+            expected_desk: Some("wrong".into()),
+            members: p.members.clone(),
+            outputs: outputs(),
+            pads: vec![],
+        },
+    )?;
+    let (server, client) = tokio::join!(
+        net::serve(Box::new(server), "b".repeat(64), 2, Some(&p), bus),
+        net::pump(Box::new(client), up, down)
+    );
+    server?;
+    assert_eq!(client.unwrap_err().to_string(), "desk_mismatch");
+    assert!(events.try_recv().is_err());
+    assert!(received.try_recv().is_err());
+    Ok(())
 }

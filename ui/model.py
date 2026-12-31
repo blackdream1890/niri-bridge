@@ -17,6 +17,8 @@ import tempfile
 import time
 
 ERRORS = {
+    'desk_network_changed': N_('The desk or network has changed. No Wi-Fi action was taken.'),
+    'desk_reconnect_failed': N_('Could not reconnect Wi-Fi. Reconnect this computer from system settings. Sharing will retry automatically.'),
     'desktop_authorization_pending': N_("Approve pointer control in the desktop authorization dialog to connect."),
     'desktop_authorization_required': N_("Desktop input control is unavailable. Stop sharing, then start again and approve the desktop dialog."),
     'peer_offline': N_("The other computer is offline. Turn on sharing on both computers first."),

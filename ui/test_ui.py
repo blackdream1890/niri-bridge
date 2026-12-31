@@ -1522,6 +1522,257 @@ class WidgetTests(unittest.TestCase):
 
 
 
+class DeskHealthTests(unittest.TestCase):
+    def setUp(self):
+        import desk_health
+        self.health = desk_health
+        self.model = FakeModel()
+        self.addCleanup(self.model.directory.cleanup)
+        config = self.model.data['config']
+        self.a, self.b = [config[k]['fingerprint'] for k in ('identity', 'peer')]
+        screens = [dict(id=k, label=name, x=1920*i, y=0, width=1920, height=1200, output='eDP-1')
+                   for i, (k, name) in enumerate(((self.a, 'Host'), (self.b, 'Laptop')))]
+        self.profile = dict(name='Home', hub=self.a, address='0.0.0.0:42420',
+                            members=[self.a, self.b], android={}, screens=screens)
+        self.view = dict(screens=screens, token='current', revision=7, displays={self.a: {}},
+                         phones={}, online=[self.a], shared_edit=True)
+        self.model.data['service']['MainPID'] = '123'
+        self.model.data['status'].update(peer_name='Home', pid=123, connection='waiting', desk=self.view)
+        self.event = desk_health.Incident('Home', 123, 'in', '192.168.1.10', '192.168.1.20')
+        self.wifi = ('wlan0', '00000000-1111-2222-3333-444444444444')
+
+    def window(self):
+        from phone import save_private
+        self.path = self.model.config.with_name('desks.json')
+        self.raw = save_private(self.path, None, dict(version=1, selected='Home', profiles=[self.profile]))
+        with mock.patch('app.Window.setup_tray'):
+            win = Window(None, self.model)
+        self.addCleanup(win.destroy)
+        pump(lambda: win.info is not None and not win.busy)
+        return win
+
+    def test_retry_cache_is_scoped_to_the_running_session_and_complete_endpoint(self):
+        p = dict(self.profile, address='192.168.1.10:42420')
+        data = self.model.poll()
+        data['status'].update(connection='connecting', desk=None)
+        event = self.health.Incident('Home', 123, 'out', self.event.remote, self.event.local)
+        for profile, state in [
+                (dict(p, address='192.168.1.10:42421'), {}),
+                (dict(p, hub='new', members=['new', self.b]), {}),
+                (dict(p, members=[self.a, self.b, 'third']), {}),
+                (p, {'role': 'sending'}), (p, {'configuring': True}),
+                (p, {'pid': 987}), (p, {'reason': 'authentication_failed'}),
+                (p, {'local_unlocked': False}), (p, {'peer_name': 'Work'})]:
+            monitor = self.health.DeskHealth()
+            with mock.patch('desk_health.incident', side_effect=[event, None]):
+                self.assertEqual(monitor.poll(data, p, self.b), (event, None))
+                changed = dict(data, status=dict(data['status'], **state))
+                self.assertEqual(monitor.poll(changed, profile, self.b), (None, None))
+
+    def test_unauthenticated_pending_request_never_names_an_offline_peer_or_resets_live_pc(self):
+        p = dict(self.profile, members=[self.a, self.b, 'missing'])
+        data = self.model.poll()
+        title, advice = self.health.advice(p, self.a, data['status'], self.event)
+        self.assertNotIn('Laptop', title + advice)
+        self.assertNotIn(self.event.remote, title + advice)
+        data['status']['desk'].update(displays={self.a: {}, self.b: {}}, online=[self.a, self.b])
+        self.assertIsNone(self.health.context_key(data, p, self.a))
+
+    def test_matching_network_is_only_a_preview_and_ties_are_not_guessed(self):
+        from ipaddress import IPv4Interface
+        nets = {IPv4Interface('192.168.1.20/24')}
+        old = dict(self.profile, address='10.2.0.2:42500')
+        home = dict(self.profile, name='Home LAN', address='192.168.1.10:42420')
+        other = dict(home, name='Other')
+        suggest = self.health.suggestion
+        self.assertEqual(suggest([old, home], old, self.b, nets), home['name'])
+        self.assertIsNone(suggest([old, home, other], old, self.b, nets))
+        self.assertIsNone(suggest([old, home], home, self.b, nets))
+        self.assertIsNone(suggest([dict(home, address='192.168.1.20:42420')], old, self.b, nets))
+        self.assertIsNone(suggest([home], old, self.b, set()))
+        self.assertIsNone(suggest([home], old, self.a, nets))
+        self.assertEqual(self.model.actions, [])
+
+    def test_editor_restores_host_port_together_with_address(self):
+        from desk import host_addresses
+        home = dict(self.profile, address='192.168.1.10:42420')
+        changed = dict(home, address='192.168.1.11:42421')
+        profiles = [home, changed]
+        self.assertEqual(host_addresses(profiles, self.b, home)[self.a], ('192.168.1.10', 42420))
+        self.assertEqual(host_addresses(profiles[::-1], self.b, None)[self.a], ('', 42420))
+        self.assertEqual(host_addresses(profiles, self.b, changed)[self.a], ('192.168.1.11', 42421))
+
+    def test_phone_state_is_never_shown_on_an_inactive_preview(self):
+        screens = [dict(id='m-test'), dict(id='second')]
+        live = dict(self.view, phones={'m-test': ('locked', 10, 12)})
+        captions = self.health.captions
+        self.assertEqual(captions(screens,live,True,self.a)['m-test'],_('Locked'))
+        self.assertEqual(set(captions(screens,live,False,self.a).values()), {_('Paused')})
+
+    def test_no_recommendations_on_stop_lock_manual_instance_or_wrong_service(self):
+        p = dict(self.profile, address='10.0.0.2:42420')
+        data = self.model.poll()
+        data['status'].update(connection='connecting', desk=None)
+        working = dict(p, name='Other', address='192.168.1.10:42420')
+        monitor = self.health.DeskHealth()
+        with mock.patch('desk_health.local_networks', return_value={self.health.ipaddress.IPv4Interface('192.168.1.20/24')}):
+            self.assertEqual(monitor.preview(data, [p, working], p, self.b), 'Other')
+            for update in [dict(status=None, service={'ActiveState':'inactive'}), dict(unmanaged=True),
+                           dict(service={'ActiveState':'active', 'MainPID':'3'}),
+                           dict(status=dict(data['status'], local_unlocked=False)),
+                           dict(status=dict(data['status'], configuring=True)),
+                           dict(status=dict(data['status'], peer_name='different'))]:
+                self.assertIsNone(monitor.preview(dict(data, **update), [p, working], p, self.b))
+
+    def test_wifi_change_during_session_check_does_not_restore_previous_profile(self):
+        current = [self.wifi]
+        def switch():
+            current[0] = ('wlan0', '11111111-0000-0000-0000-000000000001')
+            return {}
+        with mock.patch.object(self.model, 'poll', side_effect=switch), \
+                mock.patch('desk_health.incident', return_value=self.event), \
+                mock.patch('desk_health.wifi_for', side_effect=lambda _event: current[0]), \
+                mock.patch('desk_health.subprocess.run') as run:
+            with self.assertRaises(OperationError):
+                self.health.reconnect(self.model, self.profile, self.a, self.event, self.wifi)
+            run.assert_not_called()
+
+    def test_wrong_desk_explains_which_settings_to_compare(self):
+        win = self.window()
+        self.model.data['status'].update(connection='connecting', reason='desk_mismatch', desk=None)
+        win.update_status(self.model.poll())
+        self.assertEqual(win.hero_title.get_text(), _('Different desks selected'))
+        self.assertFalse(win.reconnect_button.get_visible())
+        self.assertTrue(win.desks.network_row.get_visible())
+        self.assertEqual(win.desks.network_label.get_text(), win.hero_description.get_text())
+        self.assertEqual(self.model.actions, [])
+
+    def test_stalled_handshakes_require_own_socket_and_retries(self):
+        stalled = self.health.stalled_socket
+        port = f'{42420:04X}'
+        host = ('0.0.0.0', 42420)
+        listener = f'0: 00000000:{port} 00000000:0000 0A 0:0 0:0 00000000 1000 0 25'
+        incoming = f'1: 0A01A8C0:{port} 1401A8C0:C00A 03 0:0 0:0 00000002 0 0 0'
+        rows = [incoming, listener]
+        self.assertEqual(stalled(rows, {'25'}, host, True), (self.event.local, self.event.remote))
+        self.assertIsNone(stalled(rows, {'26'}, host, True))
+        self.assertIsNone(stalled(rows, {'25'}, ('0.0.0.0', 42421), True))
+        self.assertIsNone(stalled([listener, incoming.replace('00000002', '00000000')], {'25'}, host, True))
+        outgoing = f'2: 1401A8C0:C00A 0A01A8C0:{port} 02 0:0 0:0 00000001 1000 0 26'
+        self.assertEqual(stalled([outgoing], {'26'}, (self.event.local, 42420), False),
+                         (self.event.remote, self.event.local))
+        self.assertIsNone(stalled([outgoing], {'25'}, (self.event.local, 42420), False))
+
+    def test_healthy_locked_inactive_and_unmanaged_are_never_probed(self):
+        data, p = self.model.poll(), self.profile
+        with mock.patch('desk_health.os.readlink', side_effect=AssertionError), mock.patch('desk_health._query') as query:
+            for overrides in [dict(local_unlocked=False), dict(role='sending'), dict(reason='authentication_failed'),
+                              dict(desk=dict(self.view, displays={self.a: {}, self.b: {}}))]:
+                state = dict(data, status=dict(data['status'], **overrides))
+                self.assertIsNone(self.health.incident(state, p, self.a))
+            for state in [dict(data, unmanaged=True), dict(data, service={'ActiveState': 'inactive'})]:
+                self.assertIsNone(self.health.incident(state, p, self.a))
+            query.assert_not_called()
+
+    def test_only_the_direct_current_wireless_profile_can_be_reactivated(self):
+        route = dict(dev='wlan0', prefsrc=self.event.local)
+        response = 'wifi\n100 (connected)\n' + self.wifi[1]
+        for path, info, expected in [
+                (route, response, self.wifi),
+                (route, response.replace('wifi', 'ethernet'), None),
+                (route, response.replace('100', '30'), None),
+                (dict(route, gateway='192.168.1.1'), response, None),
+                (dict(route, prefsrc='192.168.1.2'), response, None),
+                (route, 'wifi\n100\ninvalid', None)]:
+            with mock.patch('desk_health._query', side_effect=[json.dumps([path]), info]):
+                self.assertEqual(self.health.wifi_for(self.event), expected)
+
+    def test_changed_network_or_recovered_link_cancels_repair(self):
+        args = self.model, self.profile, self.a, self.event, self.wifi
+        with mock.patch('desk_health.incident', return_value=self.event) as check, \
+                mock.patch('desk_health.wifi_for', return_value=self.wifi) as wifi, \
+                mock.patch('desk_health.subprocess.run') as run:
+            self.health.reconnect(*args)
+            self.assertEqual(run.call_args.args[0], ['/usr/bin/nmcli', '--wait', '15', 'connection', 'up',
+                                                   'uuid', self.wifi[1], 'ifname', 'wlan0'])
+            wifi.return_value = ('wlan1', self.wifi[1])
+            with self.assertRaises(OperationError):
+                self.health.reconnect(*args)
+            wifi.return_value = self.wifi
+            check.return_value = None
+            with self.assertRaises(OperationError):
+                self.health.reconnect(*args)
+            self.assertEqual(run.call_count, 1)
+
+    def test_while_retrying_client_names_host_without_offering_local_reset(self):
+        p = dict(self.profile, address='192.168.1.10:42420')
+        event = self.health.Incident('Home', 123, 'out', self.event.remote, self.event.local)
+        data = self.model.poll()
+        data['status'].update(connection='connecting', desk=None)
+        monitor = self.health.DeskHealth()
+        with mock.patch('desk_health.incident', side_effect=[event, None, None, None]):
+            self.assertEqual(monitor.poll(data, p, self.b), (event, None))
+            self.assertEqual(monitor.poll(data, p, self.b), (event, None))
+            title, message = self.health.advice(p, self.b, data['status'], event)
+            self.assertIn('Host', title)
+            self.assertIn('Host', message)
+            data['status']['connection'] = 'connected'
+            self.assertEqual(monitor.poll(data, p, self.b), (None, None))
+
+    def test_overview_and_layout_share_diagnosis_and_confirmation(self):
+        win = self.window()
+        state = dict(self.model.poll(), desk_health=(self.event, self.wifi))
+        win.update_status(state)
+        self.assertTrue(win.reconnect_button.get_visible())
+        self.assertTrue(win.desks.network_row.get_visible())
+        self.assertEqual(win.desks.network_label.get_text(), win.hero_description.get_text())
+        with mock.patch.object(win, 'confirm', return_value=False), mock.patch('desk_health.reconnect') as repair:
+            win.reconnect_button.clicked()
+            repair.assert_not_called()
+        with mock.patch.object(win, 'confirm', return_value=True), mock.patch('desk_health.reconnect') as repair:
+            win.desks.reconnect.clicked()
+            pump(lambda: not win.busy)
+            repair.assert_called_once()
+        self.assertNotEqual(win.notice_label.get_text(), _('Desk reconnected. All devices are online.'))
+        self.view.update(online=[self.a, self.b], displays={self.a: {}, self.b: {}})
+        self.model.data['status'].update(connection='connected', capture_ready=True)
+        win.update_status(self.model.poll())
+        self.assertEqual(win.notice_label.get_text(), _('Desk reconnected. All devices are online.'))
+        self.assertFalse(win.reconnect_button.get_visible())
+        self.assertFalse(win.desks.network_row.get_visible())
+        self.assertEqual(read_private(self.path), self.raw)
+        self.assertEqual(self.model.actions, [])
+        win.update_status(state)
+        self.assertFalse(win.notice_revealer.get_reveal_child())
+
+    def test_stopped_desk_starts_without_rewriting_layout(self):
+        self.model.data.update(status=None)
+        self.model.data['service']['ActiveState'] = 'inactive'
+        win = self.window()
+        self.assertEqual(win.desks.apply.get_label(), _('Start sharing'))
+        self.assertTrue(win.desks.apply.get_sensitive())
+        self.assertEqual(self.model.actions, [])
+        win.desks.apply.clicked()
+        pump(lambda: not win.busy)
+        self.assertEqual(self.model.actions, [('running', True)])
+        self.assertEqual(read_private(self.path), self.raw)
+
+    def test_phone_and_pairing_are_not_misdiagnosed_as_wifi(self):
+        win = self.window()
+        self.model.data['status'].update(reason='authentication_failed', desk=None)
+        win.update_status(self.model.poll())
+        self.assertEqual(win.hero_title.get_text(), _('Pairing verification failed'))
+        self.assertFalse(win.reconnect_button.get_visible())
+        self.view.update(online=[self.a, self.b], displays={self.a: {}, self.b: {}},
+                         screens=self.view['screens'] + [dict(id='m-'+'0'*32, label='Tablet', output='Android',
+                                                             x=3840, y=0, width=800, height=1200)],
+                         phones={'m-'+'0'*32: ('offline', 0, 0)})
+        self.model.data['status'].update(reason=None, desk=self.view, connection='connected')
+        win.update_status(self.model.poll())
+        self.assertIn('Tablet', win.hero_title.get_text())
+        self.assertFalse(win.reconnect_button.get_visible())
+
+
 class DesktopCombinationTests(unittest.TestCase):
     def test_screen_groups_on_every_side(self):
         from itertools import product

@@ -22,6 +22,7 @@ from canvas import ScreenCanvas, BOUNDARY_NAMES, MAX_EDGES, desktop_edges
 from phone import PhonePage, overlap
 from tray import Tray
 from desk import DeskPanel, selected, draw_map
+import desk_health
 
 HERE = Path(__file__).resolve().parent
 
@@ -87,6 +88,11 @@ class Window(Gtk.ApplicationWindow):
         self.busy = False
         self.poll_pending = False
         self.poll_generation = 0
+        self.desk_health = desk_health.DeskHealth()
+        self.recovery = None
+        self.recommended = None
+        self.verifying = None
+        self.verified_until = 0
         self.updating = False
         self.settings_dirty = False
         self.layout_dirty = False
@@ -195,13 +201,15 @@ class Window(Gtk.ApplicationWindow):
         area.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         content = box(True, 19, 'page')
         area.add(content)
-        content.pack_start(text(title, 'page-title'), False, False, 0)
-        content.pack_start(text(subtitle, 'subtitle'), False, False, 0)
+        if title:
+            content.pack_start(text(title, 'page-title'), False, False, 0)
+        if subtitle:
+            content.pack_start(text(subtitle, 'subtitle'), False, False, 0)
         self.stack.add_named(area, name)
         return content
 
     def build_overview(self):
-        page = self.page('overview', _("Move naturally between screens"), _("Move your pointer across. Your keyboard and touchpad gestures follow."))
+        page = self.page('overview', None, None)
         hero = box(True, 14, 'hero')
         self.hero_title = text(_("Loading sharing status"), 'hero-title')
         self.hero_description = text(_("Connecting to the local background service…"), 'muted')
@@ -211,6 +219,10 @@ class Window(Gtk.ApplicationWindow):
         self.toggle_button = button(_("Start sharing"), self.toggle, True, 'media-playback-start-symbolic')
         self.release_button = button(_("Return to this computer"), self.release_control, icon='go-home-symbolic')
         self.connection_button = button(_("Check connection"), lambda *_unused: self.navigate_connection(), icon='network-wired-symbolic')
+        self.reconnect_button = button(_('Reconnect Wi-Fi'), self.reconnect_wifi, True, 'network-wireless-symbolic')
+        self.preview_button = button(_('Preview desk'), self.preview_desk)
+        actions.pack_start(self.preview_button, False, False, 0)
+        actions.pack_start(self.reconnect_button, False, False, 0)
         actions.pack_start(self.toggle_button, False, False, 0)
         actions.pack_start(self.release_button, False, False, 0)
         actions.pack_start(self.connection_button, False, False, 0)
@@ -247,7 +259,7 @@ class Window(Gtk.ApplicationWindow):
         page.pack_start(row, False, False, 0)
 
     def build_layout(self):
-        area = self.page('layout', _("Screen connections"), _("Choose a desk to preview its screens."))
+        area = self.page('layout', _("Screen connections"), None)
         page = box(True, 15)
         self.desks = DeskPanel(self, area, page)
         area.pack_start(page, True, True, 0)
@@ -562,6 +574,7 @@ class Window(Gtk.ApplicationWindow):
         GLib.timeout_add(30, reveal)
 
     def notice(self, message, error=False):
+        self.verified_until = 0
         self.notice_label.set_text(str(message))
         context = self.notice_box.get_style_context()
         (context.add_class if error else context.remove_class)('error')
@@ -623,7 +636,15 @@ class Window(Gtk.ApplicationWindow):
             return True
         self.poll_pending = True
         generation = self.poll_generation
-        future = self.executor.submit(self.model.poll)
+        profile = selected(self.desks.saved, self.desks.active) if self.desks.active else None
+        identity = self.desks.identity
+        profiles = (self.desks.saved or {}).get('profiles', [])
+        def sample():
+            result = self.model.poll()
+            result['desk_health'] = self.desk_health.poll(result, profile, identity)
+            result['recommend'] = self.desk_health.preview(result, profiles, profile, identity)
+            return result
+        future = self.executor.submit(sample)
         def done(future):
             try:
                 result = future.result()
@@ -631,7 +652,7 @@ class Window(Gtk.ApplicationWindow):
                 result = {'service': {}, 'status': None}
             def update():
                 self.poll_pending = False
-                if self.alive and generation == self.poll_generation:
+                if self.alive and generation == self.poll_generation and (profile or {}).get('name', '') == self.desks.active:
                     self.update_status(result)
                 return False
             GLib.idle_add(update)
@@ -747,6 +768,34 @@ class Window(Gtk.ApplicationWindow):
             self.rendered = True
             GLib.timeout_add(800, self.render_pages)
 
+    def preview_desk(self, *_unused):
+        if (self.recommended and not self.desks.dirty and not self.busy
+                and selected(self.desks.document, self.recommended)):
+            self.navigate('layout')
+            self.desks.select(self.recommended)
+
+    def reconnect_wifi(self, *_unused):
+        plan = self.recovery
+        if not plan or self.busy:
+            return
+        event, wifi = plan
+        if not self.confirm(_('Reconnect this computer to Wi-Fi?'),
+                            _('All network connections on this computer may pause briefly. NiriBridge will check the desk again. Pairing and layout will stay unchanged.'),
+                            _('Reconnect Wi-Fi')):
+            return
+        # A status poll can complete while the confirmation dialog is open.
+        if not self.alive or self.busy or self.recovery != plan or event.desk != self.desks.active:
+            return
+        profile = selected(self.desks.saved, self.desks.active)
+        identity = self.desks.identity
+        def verify(_result):
+            self.notice_revealer.set_reveal_child(False)
+            self.verifying = event.desk, GLib.get_monotonic_time() + 12 * GLib.USEC_PER_SEC
+            self.poll_generation += 1
+            self.poll()
+        self.work(_('Reconnecting Wi-Fi…'),
+                  lambda: desk_health.reconnect(self.model, profile, identity, event, wifi), verify)
+
     def update_status(self, data, *, reload_phone=False):
         self.poll_data = {'service': data.get('service', {}), 'status': data.get('status'), 'unmanaged': data.get('unmanaged', False),
                           'phone_status': data.get('phone_status', {})}
@@ -789,6 +838,8 @@ class Window(Gtk.ApplicationWindow):
             title, description, badge = _('Choose an entry display'), _('An entry display is unavailable. Open Screen connections to select an active display.'), _('Display unavailable')
         elif status.get('reason') == 'layout_ids_invalid':
             title, description, badge = _('Review screen connections'), _('The computers have no matching screen connections. Open Screen connections to review both endpoints.'), _('Connections need review')
+        elif status.get('reason') == 'desk_mismatch':
+            title, description, badge = _('Different desks selected'), _('Choose the same desk name, host and computers in Screen connections on both sides.'), _('Check desk')
         elif status.get('reason') == 'protocol_mismatch':
             title, description, badge = _('Update both computers'), _('Install the same NiriBridge version on both computers.'), _('Version mismatch')
         elif connected:
@@ -806,22 +857,61 @@ class Window(Gtk.ApplicationWindow):
         self.peer_caption.set_text(_('Desk') if self.desks.active else _('Paired computer'))
         self.latency_caption.set_text(_('Host round-trip') if self.desks.active else _('Connection round-trip'))
         self.map_legend.set_text(_('Dashed borders mark offline screens.') if self.desks.active else _('Matching numbers and colors mark paired entry edges'))
+        self.recovery = None
+        self.desks.network_message = ''
+        self.recommended = None
+        if self.verified_until and (not connected or GLib.get_monotonic_time() >= self.verified_until
+                                    or not self.desks.active or desk_health.screens_changed(status.get('desk'))):
+            self.notice_revealer.set_reveal_child(False)
+            self.verified_until = 0
         if self.desks.active:
             peer_name = self.desks.active
+            profile = selected(self.desks.saved, peer_name)
             view = (status or {}).get('desk') or {}
-            if active and status and status.get('local_unlocked') and role == 'local' and not self.poll_data.get('unmanaged'):
-                title = _('Sharing this desk') if connected else _('Waiting for desk devices')
-                description = _('Online devices · {count}').format(count=len(view.get('online', [])))
-                if not view:
-                    description = _('Start this desk on the host and check its LAN address.')
-                elif set(view['displays']) - set(view['online']):
-                    description = _('Screens changed. Use detected screens to update the layout.')
-                elif any(s == 'pairing' for s, _w, _h in view['phones'].values()):
-                    description = _('Confirm on the phone')
-                elif any(s == 'offline' for s, _w, _h in view['phones'].values()):
-                    description = _('Start sharing on the offline Android device.')
-            self.overview_canvas.desk = (view.get('screens') or selected(self.desks.saved, peer_name)['screens'], view.get('online', []))
+            if active and status and status.get('reason') == 'desk_mismatch' and status.get('local_unlocked'):
+                self.desks.network_message = description
+            if (active and status and status.get('local_unlocked') and role == 'local'
+                    and not self.poll_data.get('unmanaged') and not status.get('configuring')
+                    and status.get('reason') in (None, 'connection_failed')):
+                event, wifi = data.get('desk_health', (None, None))
+                problem = desk_health.advice(profile, self.desks.identity, status, event)
+                if problem:
+                    title, description = problem
+                    if event or not desk_health.screens_changed(view):
+                        self.desks.network_message = description
+                    if self.verified_until:
+                        self.notice_revealer.set_reveal_child(False)
+                        self.verified_until = 0
+                    if event:
+                        badge, badge_class = _('Check network'), 'waiting'
+                        if wifi:
+                            self.recovery = event, wifi
+                else:
+                    title = _('Sharing this desk') if connected else _('Waiting for desk devices')
+                    description = _('Online devices · {count}').format(count=len(view.get('online', [])))
+                if self.verifying and self.verifying[0] == peer_name:
+                    if connected and status.get('capture_ready') and not problem:
+                        self.notice(_('Desk reconnected. All devices are online.'))
+                        self.verified_until = GLib.get_monotonic_time() + 5 * GLib.USEC_PER_SEC
+                        self.verifying = None
+                    elif GLib.get_monotonic_time() < self.verifying[1]:
+                        title = _('Checking the desk connection…')
+                        self.desks.network_message = title
+                        self.recovery = None
+                    else:
+                        self.verifying = None
+            else:
+                self.verifying = None
+            screens = view.get('screens') or profile['screens']
+            self.overview_canvas.desk = (screens, view.get('online', []))
+            self.overview_canvas.desk_captions = desk_health.captions(screens, view, active, self.desks.identity)
+            if (data.get('recommend') and not self.desks.dirty and not self.recovery and not self.verifying
+                    and desk_health.context_key(data, profile, self.desks.identity)):
+                self.recommended = data['recommend']
+                description = _('The host address for “{desk}” matches this network. Preview before switching.').format(desk=self.recommended)
+                self.desks.network_message = description
         else:
+            self.verifying = None
             self.overview_canvas.desk = None
         self.hero_title.set_text(title)
         self.hero_description.set_text(description)
@@ -888,6 +978,13 @@ class Window(Gtk.ApplicationWindow):
         self.release_button.set_sensitive(not self.busy and not unmanaged and can_release)
         self.connection_button.set_visible(bool(config and not self.desks.active and status.get('connection') != 'connected'))
         self.connection_button.set_sensitive(not self.busy)
+        self.preview_button.set_visible(bool(self.recommended))
+        self.preview_button.set_sensitive(not self.busy and not self.desks.dirty)
+        self.reconnect_button.set_visible(bool(self.recovery))
+        self.reconnect_button.set_sensitive(not self.busy)
+        self.release_button.set_visible(not (self.recovery or self.recommended) or can_release)
+        primary = self.toggle_button.get_style_context()
+        (primary.remove_class if self.recovery else primary.add_class)('suggested-action')
         draft = self.editor.draft
         layout_error = draft.validation_error() if draft else None
         if draft and self.phone.active and overlap(self.phone.active, draft.local):

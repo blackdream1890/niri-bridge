@@ -6,14 +6,16 @@ use crate::phone::DeskPhone;
 use net::{Writer, enqueue};
 
 pub(super) enum Event {
-    New(String, u64, Writer<Down>, Up),
+    New(String, u64, bool, Writer<Down>, watch::Sender<()>, Up),
     Frame(String, u64, Instant, Up),
     Gone(String, u64),
 }
 struct Computer {
+    modern: bool,
     seen: u64,
     serial: u64,
     tx: Writer<Down>,
+    abort: watch::Sender<()>,
     pads: Vec<Descriptor>,
     outputs: Displays,
 }
@@ -67,15 +69,45 @@ impl Router {
         )
     }
 
+    fn revoke(&self, id: &str, landing: Option<(String, f64)>) {
+        // The teardown signal must not compete for space in the input queue.
+        // Closing the stream makes the other station release held input.
+        if let Some(pc) = self.pcs.get(id)
+            && enqueue(&pc.tx, Down::Local { landing }).is_err()
+        {
+            pc.abort.send_replace(());
+        }
+    }
+
     fn release(&mut self, landing: Option<(String, f64)>) {
         if let Some(g) = self.grant.take() {
             if let Some(phone) = self.phones.get_mut(&g.target) {
                 phone.stop();
             } else {
-                let _ = self.tell(&g.target, Down::Local { landing: None });
+                self.revoke(&g.target, None);
             }
-            let _ = self.tell(&g.source, Down::Local { landing });
+            self.revoke(&g.source, landing);
         }
+    }
+
+    // The connection serial, outputs and touchpad descriptors are immutable
+    // while a member is present. A reconnect first removes that member.
+    fn can_continue(&self, next: &View) -> bool {
+        let Some(g) = &self.grant else { return false };
+        if g.pending.is_some() || self.view.screens != next.screens {
+            return false;
+        }
+        [&g.source, &g.target].into_iter().all(|id| {
+            self.pcs.get(id).is_some_and(|pc| pc.modern)
+                && self.view.online.contains(id)
+                && next.online.contains(id)
+                && self
+                    .seams
+                    .iter()
+                    .filter(|edge| edge.iter().any(|p| &p.id == id))
+                    .flatten()
+                    .all(|p| self.view.online.contains(&p.id) == next.online.contains(&p.id))
+        })
     }
 
     fn refresh(&mut self) -> Result<()> {
@@ -126,23 +158,54 @@ impl Router {
             next.online.clear();
         }
         if next != self.view {
-            self.release(None);
+            if !self.can_continue(&next) {
+                self.release(None);
+            }
             next.revision += 1;
             self.view = next;
-            for pc in self.pcs.values() {
-                enqueue(
+            let mut gone = Vec::new();
+            for (id, pc) in &self.pcs {
+                let keep_session = self
+                    .grant
+                    .as_ref()
+                    .filter(|g| id == &g.source || id == &g.target)
+                    .map(|g| g.session);
+                if let Err(e) = enqueue(
                     &pc.tx,
                     Down::View {
                         view: self.view.clone(),
+                        keep_session,
                     },
-                )?;
+                ) {
+                    if id == &self.profile.hub {
+                        return Err(e);
+                    }
+                    gone.push(id.clone());
+                }
+            }
+            // A failed remote writer must not tear down other connections.
+            // Each retry strictly reduces the set (at most 12 computers).
+            if !gone.is_empty() {
+                for id in gone {
+                    self.pcs.remove(&id);
+                }
+                return self.refresh();
             }
         }
         Ok(())
     }
 
-    fn join(&mut self, id: String, serial: u64, tx: Writer<Down>, msg: Up) -> Result<()> {
+    fn join(
+        &mut self,
+        id: String,
+        serial: u64,
+        modern: bool,
+        tx: Writer<Down>,
+        abort: watch::Sender<()>,
+        msg: Up,
+    ) -> Result<()> {
         let Up::Join {
+            expected_desk,
             members,
             outputs,
             pads,
@@ -150,7 +213,8 @@ impl Router {
         else {
             return Ok(());
         };
-        if members != self.profile.members
+        if (modern && expected_desk.as_ref() != Some(&self.profile.name))
+            || members != self.profile.members
             || !members.contains(&id)
             || self.pcs.contains_key(&id)
             || (id == self.profile.hub) != (serial == 1)
@@ -163,9 +227,11 @@ impl Router {
         self.pcs.insert(
             id,
             Computer {
+                modern,
                 seen: 0,
                 serial,
                 tx,
+                abort,
                 pads,
                 outputs,
             },
@@ -398,6 +464,13 @@ impl Router {
             } => {
                 if revision == self.view.revision && self.pcs.values().all(|p| p.seen == revision) {
                     self.cross(id, session, &seam, fraction)?;
+                } else if self
+                    .grant
+                    .as_ref()
+                    .is_some_and(|g| g.session == session && g.target == id)
+                {
+                    // The receiver already ended this grant before sending Cross.
+                    self.release(None);
                 } else {
                     self.tell(id, Down::Local { landing: None })?;
                 }
@@ -429,10 +502,11 @@ impl Router {
     }
     fn event(&mut self, event: Event) -> Result<()> {
         match event {
-            Event::New(id, serial, tx, msg) => self.join(id, serial, tx, msg)?,
+            Event::New(id, serial, modern, tx, abort, msg) => {
+                self.join(id, serial, modern, tx, abort, msg)?
+            }
             Event::Gone(id, serial) => {
                 if self.pcs.get(&id).is_some_and(|p| p.serial == serial) {
-                    self.release(None);
                     self.pcs.remove(&id);
                     self.refresh()?;
                 }
@@ -539,7 +613,7 @@ pub(super) async fn run(
         .map(|p| p.with_file_name("desks.json"));
     let (tx, mut rx) = mpsc::channel(512);
     let listener = net::accept(p, cfg, local, tx.clone());
-    let station = net::serve(link, p.hub.clone(), 1, tx);
+    let station = net::serve(link, p.hub.clone(), 1, Some(p), tx);
     tokio::pin!(listener, station);
     let mut timer = tokio::time::interval(Duration::from_millis(12));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

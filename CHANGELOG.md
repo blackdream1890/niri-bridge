@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- Show connection problems and receiver status on the desk. Start a paused desk directly from Screen connections and preview a saved desk that matches the local network.
+- Offer a confirmed, NetworkManager-managed Wi-Fi reconnect for incomplete incoming connections. Recheck the desk after reconnecting. Keep host addresses and ports together in the editor.
+- Recover a paired computer at a new address on the same LAN using a single local name, its pinned certificate, the original port, desk name and membership. Preserve manual setup and legacy connections.
+- Keep established computer-to-computer control when an unrelated device changes without affecting either endpoint or its edges. Release both sides on a stale return. Keep the Android 1.2.0 companion.
+
 ## 1.2.2
 
 - Update zbus to 6.11.1 for RUSTSEC-2026-0740. The first packaged desktop release of the 1.2 series includes the shared desk features below and pairs with Android 1.2.0.

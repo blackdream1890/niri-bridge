@@ -10,6 +10,7 @@ gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk
 
 from canvas import ScreenCanvas, rounded
+from desk_health import captions, screens_changed
 from i18n import _
 from model import OperationError, lan_peer_address, phone_peer, split_endpoint
 from phone import combo, read_private, row, save_private
@@ -265,13 +266,16 @@ def draw_map(canvas, cr, screens, online, selected=None, dragging=False):
             cr.rectangle(x+sw*.36, y+sh-12, sw*.28, 2)
             cr.fill()
         label = s['label']
+        state = getattr(canvas, 'desk_captions', {}).get(s['id'])
         if sw < 90 or sh < 62:
             tx = max(0, min(w-112, x+sw/2-56))
             canvas.text(cr, label, tx, y+sh+4, 112, 10, tint, True)
+            if state:
+                canvas.text(cr, state, tx, y+sh+20, 112, 9, (.74, .79, .86))
         else:
             canvas.text(cr, label, x+6, y+sh/2-22, sw-12, 12, (.93, .96, 1), True)
             caption = (s['output'] if not mobile(s) else _('Online')) if ready else _('Offline')
-            canvas.text(cr, caption, x+5, y+sh/2+4, sw-10, 10, (.74, .79, .86))
+            canvas.text(cr, state or caption, x+5, y+sh/2+4, sw-10, 10, (.74, .79, .86))
     try:
         links = list(seams(screens))
     except ValueError:
@@ -405,6 +409,19 @@ def add_mobile(parent, mobiles, groups, key=None):
     dialog.destroy()
 
 
+def host_addresses(profiles, local, old):
+    # Conflicting history is not a default. The edited desk always wins.
+    values = {}
+    for profile in profiles:
+        if profile['hub'] != local:
+            values.setdefault(profile['hub'], set()).add(profile['address'])
+    known = {key: split_endpoint(next(iter(group))) if len(group) == 1 else ('', 42420)
+             for key, group in values.items()}
+    if old:
+        known[old['hub']] = split_endpoint(old['address'])
+    return known
+
+
 class DeskPanel:
     def __init__(self, window, page, original):
         self.window, self.original = window, original
@@ -420,6 +437,13 @@ class DeskPanel:
         self.delete = action(_('Remove desk'), self.remove)
         self.header = row(self.selector, self.new, self.edit_btn, self.delete)
         page.pack_start(self.header, False, False, 0)
+        self.network_message = ''
+        self.network_label = Gtk.Label(xalign=0, hexpand=True, wrap=True, max_width_chars=50)
+        self.reconnect = action(_('Reconnect Wi-Fi'), window.reconnect_wifi)
+        self.reconnect.get_style_context().add_class('suggested-action')
+        self.preview = action(_('Preview desk'), window.preview_desk)
+        self.network_row = row(self.network_label, self.reconnect, self.preview)
+        page.pack_start(self.network_row, False, False, 0)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.canvas = DeskCanvas()
         self.canvas.set_size_request(340, 315)
@@ -596,6 +620,12 @@ class DeskPanel:
             self.revision = None
         self.live = live
         current = self.choice == self.active
+        self.network_label.set_text(self.network_message)
+        self.network_row.set_visible(bool(current and self.choice and self.network_message))
+        self.preview.set_visible(bool(self.window.recommended))
+        self.preview.set_sensitive(not self.dirty and not self.window.busy)
+        self.reconnect.set_visible(bool(self.window.recovery))
+        self.reconnect.set_sensitive(not self.window.busy)
         original = not self.choice and current
         self.original.set_visible(original)
         self.box.set_visible(bool(self.choice))
@@ -604,12 +634,12 @@ class DeskPanel:
         self.edit_btn.set_visible(bool(self.choice))
         self.delete.set_visible(bool(self.choice) and not current)
         self.reset.set_sensitive(self.dirty or not current)
-        self.refresh.set_visible(bool(self.leader and current and live and
-                                     (set(live['displays']) - set(live['online']) or any(
-                                         s == 'reposition' for s, _w, _h in live['phones'].values()))))
+        self.refresh.set_visible(bool(self.leader and current and screens_changed(live)))
         self.auto.set_visible(bool(self.choice))
-        self.apply.set_label(_('Apply desk') if current else _('Switch and start sharing'))
-        enabled = self.dirty or not current
+        start = self.can_start()
+        self.apply.set_label(_('Start sharing') if start else
+                             _('Apply desk') if current else _('Switch and start sharing'))
+        enabled = self.dirty or not current or start
         hint = _('Switching ends current control and starts the selected desk.') if not current else ''
         if self.choice:
             if current and live and not self.dirty and not self.canvas.drag:
@@ -617,6 +647,9 @@ class DeskPanel:
                 if live['screens'] != self.canvas.screens:
                     self.set_screens(live['screens'])
             self.canvas.online = set(live['online']) if current and live else set()
+            active = self.window.poll_data.get('service', {}).get('ActiveState') == 'active'
+            self.canvas.desk_captions = (captions(self.canvas.screens, live, active, self.identity)
+                                         if current else {s['id']: _('Preview') for s in self.canvas.screens})
             can_edit = bool(self.leader or (live and current and live.get('shared_edit')))
             self.auto.set_sensitive(can_edit)
             self.canvas.set_sensitive(can_edit and not self.window.busy)
@@ -629,14 +662,13 @@ class DeskPanel:
                 hint = _('This desk follows {host}.').format(host=self.window.paired_devices.get(self.draft['hub'], {}).get('name', _('Host computer')))
             elif current and not self.dirty:
                 hint = _('Drag a device to any free screen edge.')
-                if live and (set(live['displays']) - set(live['online']) or any(
-                        state == 'reposition' for state, _, _ in live['phones'].values())):
+                if screens_changed(live):
                     hint = _('Screens changed. Use detected screens to update the layout.')
             try:
                 validate_map(self.canvas.screens)
             except ValueError as exc:
                 hint, enabled = str(exc), False
-        self.hint.set_text(hint)
+        self.hint.set_text(_('Sharing is paused') if start else hint)
         self.apply.set_sensitive(enabled and not self.window.busy and not self.invalid)
         self.box.set_sensitive(not self.window.busy)
         self.footer.set_sensitive(not self.window.busy)
@@ -651,8 +683,18 @@ class DeskPanel:
         self.select(self.active)
         self.commit()
 
+    def can_start(self):
+        data = self.window.poll_data
+        return bool(self.choice and self.choice == self.active and not self.dirty
+                    and not self.invalid and not data.get('unmanaged')
+                    and data.get('service', {}).get('ActiveState') in ('inactive', 'failed')
+                    and (data.get('status') or {}).get('reason') != 'config_changed')
+
     def commit(self, *_unused):
         win = self.window
+        if self.can_start():
+            win.toggle()
+            return
         if win.layout_dirty or win.settings_dirty or win.phone.dirty:
             win.notice(_('Save or discard other edits first.'), True)
             return
@@ -734,10 +776,10 @@ class DeskPanel:
             computers.pack_start(check, False, False, 0)
         host.set_active_id(old['hub'] if old else local)
         ip, port = split_endpoint((old or config['settings']['connection'])['address'])
-        known = {p['hub']: p['address'] for p in self.document['profiles'] if p['hub'] != local}
+        known = host_addresses(self.document['profiles'], local, old)
         active = config.get('peer') or {}
         if ip != '0.0.0.0' and active.get('fingerprint') and not old:
-            known.setdefault(active['fingerprint'], f'{ip}:{port}')
+            known.setdefault(active['fingerprint'], (ip, port))
         address = entry(ip if ip != '0.0.0.0' else '', _('Host LAN address'))
         port_field = Gtk.SpinButton.new_with_range(1024, 65535, 1)
         port_field.set_value(port)
@@ -802,17 +844,16 @@ class DeskPanel:
         area.pack_start(allow, False, False, 0)
         area.pack_start(error, False, False, 0)
 
+        previous = None
         def role(*_args):
+            nonlocal previous
             leader = host.get_active_id()
-            if leader != local:
-                if old and old['hub'] == leader:
-                    address.set_text(ip)
-                elif leader in known:
-                    saved_ip, saved_port = split_endpoint(known[leader])
-                    address.set_text(saved_ip)
-                    port_field.set_value(saved_port)
-                else:
-                    address.set_text('')
+            if previous:
+                known[previous] = address.get_text(), port_field.get_value_as_int()
+            previous = leader
+            saved_ip, saved_port = known.get(leader, ('', 42420))
+            address.set_text(saved_ip if leader != local else '')
+            port_field.set_value(saved_port)
             connection.set_expanded(leader != local and not address.get_text())
             address.set_visible(leader != local)
             phones.set_visible(leader == local)

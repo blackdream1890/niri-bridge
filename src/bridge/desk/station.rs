@@ -23,6 +23,20 @@ impl Seat {
             .find(|e| e.id == id)
             .context("unknown desk seam")
     }
+    fn can_continue(&self, keep: Option<u64>, edges: &[EdgeConfig]) -> bool {
+        keep.is_some()
+            && keep == self.sending.or(self.receiving)
+            && self.pending.is_none()
+            && !edges.is_empty()
+            && self.edges.len() == edges.len()
+            && self.edges.iter().zip(edges).all(|(a, b)| {
+                a.id == b.id
+                    && a.output == b.output
+                    && a.boundary.edge == b.boundary.edge
+                    && a.boundary.start == b.boundary.start
+                    && a.boundary.end == b.boundary.end
+            })
+    }
     fn role(&self) -> &'static str {
         if self.sending.is_some() {
             if self.phone { "phone" } else { "sending" }
@@ -77,6 +91,7 @@ fn sink(output: &str) -> Result<Receiver<Hybrid>> {
 
 pub(super) async fn run(
     link: net::Link,
+    modern: bool,
     p: &Profile,
     cfg: &Config,
     me: &str,
@@ -97,6 +112,7 @@ pub(super) async fn run(
     enqueue(
         &tx,
         Up::Join {
+            expected_desk: modern.then(|| p.name.clone()),
             members: p.members.clone(),
             outputs: desktop.outputs.clone(),
             pads,
@@ -214,14 +230,19 @@ pub(super) async fn run(
                     continue
                 }
                 match msg {
-                    Down::View{view}=>{
+                    Down::DeskMismatch=>anyhow::bail!("desk_mismatch"),
+                    Down::View{view,keep_session}=>{
                         let links=seams(&view.screens,&p.members)?;
                         ensure!(view.online.iter().all(|id|view.screens.iter().any(|s|&s.id==id))
                             && view.displays.get(me)==Some(&desktop.outputs) && view.revision>seat.revision,"invalid desk state");
-                        seat.clear(&mut receiver).await?;
+                        let edges: Vec<_>=routes(&links,&view.online,me).into_iter().map(|(port,_)|port.edge).collect();
+                        if !seat.can_continue(keep_session,&edges) {
+                            seat.clear(&mut receiver).await?;
+                            if keep_session.is_some() {enqueue(&tx,Up::Release)?;}
+                        }
                         seat.revision=view.revision;
                         enqueue(&tx,Up::Seen{revision:seat.revision})?;
-                        seat.edges=routes(&links,&view.online,me).into_iter().map(|(port,_)|port.edge).collect();
+                        seat.edges=edges;
                         online= !seat.edges.is_empty();
                         if !online{activity.suspend();}
                         let mut local=desktop.clone();

@@ -2,11 +2,11 @@
 
 English · [简体中文](README.zh-CN.md)
 
-**NiriBridge 1.2.2** brings Niri computers, Android phones and tablets together in a [shared desk](docs/desks.md). Open **Screen connections**, drag each device into place and apply the preview. Keyboard and touchpad input follow the pointer through the adjoining screen edges. Each device renders its own content.
+**NiriBridge 1.3.0** brings Niri computers, Android phones and tablets together in a [shared desk](docs/desks.md). Open **Screen connections**, drag each device into place and apply the preview. Keyboard and touchpad input follow the pointer through the adjoining screen edges. Each device renders its own content.
 
 Pair mode remains available for Niri and KDE Plasma Wayland, with the original computer pairings and Android phone profiles.
 
-Download the signed Android 1.2.0 APK or the Android ZIP with the optional phone keyboard helper from [Releases](https://github.com/blackdream1890/niri-bridge/releases/tag/v1.2.2). See the [Android guide](https://github.com/blackdream1890/niri-bridge/blob/v1.2.2/android/README.md) for pairing, permissions and phone input methods. Some devices pause background apps briefly during window changes.
+Download the signed Android 1.2.0 APK or the Android ZIP with the optional phone keyboard helper from [Releases](https://github.com/blackdream1890/niri-bridge/releases/tag/v1.3.0). See the [Android guide](https://github.com/blackdream1890/niri-bridge/blob/v1.3.0/android/README.md) for pairing, permissions and phone input methods. Some devices pause background apps briefly during window changes.
 
 **Version 1.0 remembers multiple paired computers.** Each keeps its
 certificate, fingerprint, address and screen connections. Choose one sharing
@@ -21,7 +21,7 @@ Version **1.0.0** is the first stable release for Ubuntu 26.04 on Linux x86_64. 
 
 ## Desktop interface
 
-Download the Ubuntu 26.04 amd64 **`.deb` package** from [GitHub Releases](https://github.com/blackdream1890/niri-bridge/releases) and verify it against `SHA256SUMS`. Open it with your package installer, or run `sudo apt install ./niri-bridge-1.2.2-ubuntu26.04-amd64.deb`. Ubuntu resolves the runtime dependencies. Then open **NiriBridge** from your application launcher.
+Download the Ubuntu 26.04 amd64 **`.deb` package** from [GitHub Releases](https://github.com/blackdream1890/niri-bridge/releases) and verify it against `SHA256SUMS`. Open it with your package installer, or run `sudo apt install ./niri-bridge-1.3.0-ubuntu26.04-amd64.deb`. Ubuntu resolves the runtime dependencies. Then open **NiriBridge** from your application launcher.
 
 The portable x86_64 archive remains available. After installing the [runtime dependencies](docs/setup.md), extract it and run as your desktop user:
 
