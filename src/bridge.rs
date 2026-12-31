@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Desktop and phone bridge coordinator. Keyboard data is never formatted for logs.
 mod desk;
+pub(crate) use desk::preview_desk;
 mod waiting;
 use crate::{
     activity::{ActivityMonitor, ActivitySource},

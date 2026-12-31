@@ -1522,6 +1522,133 @@ class WidgetTests(unittest.TestCase):
 
 
 
+class GroupSelectionTests(unittest.TestCase):
+    def setUp(self):
+        import desk_choices
+        from desk import group
+        self.api = desk_choices
+        self.blank = dict(version=1, selected='', profiles=[])
+        self.pc = [letter * 64 for letter in 'abc']
+        self.pcs = {key: group(key, label, {'eDP-1': dict(x=0, y=0, width=1920, height=1200)})
+                    for key, label in zip(self.pc, ['Desktop', 'Studio', 'Laptop'])}
+        self.pcs[self.pc[0]].append(dict(id=self.pc[0], label='Desktop', output='DP-2',
+                                          x=-1080, y=-320, width=1080, height=1920))
+        self.mobile = ['m-' + letter * 32 for letter in 'de']
+        self.bindings = {key: dict(address=f'192.168.1.{i + 10}', pin=key[2:], native_buttons=False)
+                         for i, key in enumerate(self.mobile)}
+        self.shapes = {key: [dict(id=key, label=label, output='Android', x=0, y=0, width=w, height=h)]
+                       for key, label, w, h in zip(self.mobile, ['Phone', 'Slate'], (354, 1080), (780, 760))}
+
+    def propose(self, host, devices, doc=None):
+        from desk import arrange, validate_map
+        return self.api.propose(doc or self.blank, host, devices, self.pc, self.pcs, self.bindings,
+                                self.shapes, arrange, validate_map)
+
+    def test_every_pc_phone_tablet_group_host_member_and_switch(self):
+        from itertools import combinations
+        from desk import validate
+        count = hosts = views = 0
+        participating = []
+        for n in range(1, 4):
+            for pcs in combinations(self.pc, n):
+                for m in range(3):
+                    if n + m < 2:
+                        continue
+                    for mobile in combinations(self.mobile, m):
+                        count += 1
+                        devices = set(pcs + mobile)
+                        for host in pcs:
+                            hosts += 1
+                            profile = self.propose(host, devices)
+                            self.assertEqual(set(profile['members']), set(pcs))
+                            self.assertEqual(set(profile['android']), set(mobile))
+                            self.assertEqual({s['id'] for s in profile['screens']}, devices)
+                            self.assertEqual(len(profile['screens']), n + m + (self.pc[0] in pcs))
+                            saved = dict(self.blank, selected=profile['name'], profiles=[profile])
+                            validate(saved, host)
+                            self.assertEqual(self.propose(host, devices, saved), profile)
+                            for local in pcs:
+                                views += 1
+                                result = profile if local == host else dict(profile, android={}, address='192.168.1.12:42420')
+                                doc = self.api.accept_preview(self.blank, result, local, self.pc)
+                                validate(doc, local)
+                                self.assertEqual(doc['selected'], '')
+                                self.assertEqual(doc['profiles'], [result])
+                                self.assertEqual(self.api.accept_preview(doc, result, local, self.pc), doc)
+                                if local != host:
+                                    self.assertFalse(self.api.catalogue(doc, local)[1])
+                                participating.append((local, doc))
+        self.assertEqual((count, hosts, views), (25, 45, 93))
+        for me in self.pc:
+            self.assertEqual(sum(local == me for local, _doc in participating), 31)
+        for local, prior in participating:
+            for other, new in participating:
+                if local != other:
+                    continue
+                proposed = new['profiles'][0]
+                original = copy.deepcopy(prior)
+                preview = self.api.accept_preview(prior, proposed, local, self.pc)
+                self.assertEqual(prior, original)
+                self.assertIn(proposed, preview['profiles'])
+                self.assertEqual(preview['selected'], '')
+        self.assertEqual(self.blank['profiles'], [])
+
+    def test_geometry_changes_rebuild_only_the_preview_and_preserve_offline_outputs(self):
+        from desk import arrange, validate_map
+        host, peer, _other = self.pc
+        p = self.propose(host, {host, peer})
+        doc = dict(self.blank, selected=p['name'], profiles=[p])
+        before = copy.deepcopy(doc)
+        self.pcs[host][1].update(x=0, y=-1920)
+        self.pcs[peer] += [dict(self.pcs[peer][0], x=1920, output='DP-1'),
+                           dict(self.pcs[peer][0], x=3840, output='DP-2')]
+        layout = self.propose(host, {host, peer}, doc)
+        self.assertEqual(layout['name'], p['name'])
+        for key, rows in self.api.groups(layout['screens']).items():
+            self.assertEqual(self.api.geometry(rows), self.api.geometry(self.pcs[key]))
+        offline = self.api.propose(doc, host, {host, peer}, self.pc, self.pcs, self.bindings,
+                                   self.shapes, arrange, validate_map, detected={host})
+        self.assertEqual(len(self.api.groups(offline['screens'])[peer]), 1)
+        self.assertEqual(doc, before)
+
+    def test_relative_display_positions_matter_but_translation_does_not(self):
+        a, b, _c = self.pc
+        p = self.propose(a, [a, b])
+        doc = dict(self.blank, selected=p['name'], profiles=[p])
+        for screen in self.pcs[a]:
+            screen['x'] += 800
+        self.assertEqual(self.propose(a, [a,b], doc), p)
+        self.pcs[a][1].update(x=800, y=-1920)
+        changed = self.propose(a, [a,b], doc)
+        self.assertNotEqual(changed['screens'], p['screens'])
+        rows = self.api.groups(changed['screens'])[a]
+        self.assertEqual(rows[0]['x'], rows[1]['x'])
+
+    def test_direct_mobile_requires_its_own_binding_and_isolates_prior_desk(self):
+        host, other, _third = self.pc
+        phone, tablet = self.mobile
+        original = self.propose(host, [host, other, phone])
+        replica = dict(original, android={}, address='192.168.1.15:42420')
+        doc = dict(self.blank, selected=replica['name'], profiles=[replica])
+        self.assertFalse(self.api.catalogue(doc, other)[1])
+        direct = self.propose(other, [other, tablet])
+        self.assertEqual(direct['members'], [other])
+        self.assertEqual(list(direct['android']), [tablet])
+        with self.assertRaises(ValueError):
+            self.api.accept_preview(self.blank, original, other, self.pc)
+        with self.assertRaises(ValueError):
+            self.api.accept_preview(self.blank, replica, other, [])
+        with self.assertRaises(ValueError):
+            self.api.accept_preview(doc, dict(direct, name=replica['name']), other, self.pc)
+        with self.assertRaises(ValueError):
+            self.propose(host, [host])
+        self.bindings[tablet]['address'] = self.bindings[phone]['address']
+        with self.assertRaises(ValueError):
+            self.propose(host, [host, phone, tablet])
+        self.assertEqual(self.api.device_type(self.shapes[phone][0]), _('Phone'))
+        self.assertEqual(self.api.device_type(self.shapes[tablet][0]), _('Tablet'))
+
+
 class DeskHealthTests(unittest.TestCase):
     def setUp(self):
         import desk_health
@@ -1646,6 +1773,53 @@ class DeskHealthTests(unittest.TestCase):
         self.assertTrue(win.desks.network_row.get_visible())
         self.assertEqual(win.desks.network_label.get_text(), win.hero_description.get_text())
         self.assertEqual(self.model.actions, [])
+
+    def test_android_shortcut_drops_checked_pc_only_after_confirmed_add(self):
+        win = self.window()
+        def descendants(widget):
+            yield widget
+            if isinstance(widget, Gtk.Container):
+                for child in widget.get_children():
+                    yield from descendants(child)
+        key = 'm-' + '1'*32
+        def add(_dialog, phones, shapes):
+            phones[key] = dict(address='192.168.1.30', pin='1'*32, native_buttons=False)
+            shapes[key] = [dict(id=key, output='Android', label='Tablet', x=0, y=0, width=760, height=1080)]
+        def run(dialog):
+            check = next(c for c in descendants(dialog) if isinstance(c, Gtk.CheckButton))
+            check.set_active(True)
+            shortcut = next(c for c in descendants(dialog) if isinstance(c, Gtk.Button)
+                            and c.get_label() == _('This computer + Android'))
+            with mock.patch('desk.add_mobile'):
+                shortcut.clicked()
+            self.assertTrue(check.get_active())
+            with mock.patch('desk.add_mobile', side_effect=add):
+                shortcut.clicked()
+            selected = [c.get_label() for c in descendants(dialog) if isinstance(c, Gtk.CheckButton) and c.get_active()]
+            self.assertEqual(len(selected), 1)
+            self.assertIn('Tablet', selected[0])
+            return Gtk.ResponseType.OK
+        with mock.patch.object(Gtk.Dialog, 'run', run):
+            win.desks.pick_devices()
+        self.assertEqual(win.desks.draft['members'], [self.a])
+        self.assertEqual(list(win.desks.draft['android']), [key])
+        self.assertEqual(read_private(self.path), self.raw)
+        self.assertEqual(self.model.actions, [])
+
+    def test_join_reads_a_preview_without_changing_saved_selection_or_starting(self):
+        win = self.window()
+        proposal = dict(self.profile, name='At work', hub=self.b, address='192.168.1.60:42420')
+        self.model.manage = mock.Mock(return_value=proposal)
+        with mock.patch.object(Gtk.Dialog, 'run', return_value=Gtk.ResponseType.OK):
+            win.desks.join_desk()
+        pump(lambda: not win.busy)
+        self.assertEqual(win.desks.choice, 'At work')
+        self.assertEqual(win.desks.active, 'Home')
+        self.assertTrue(win.desks.dirty)
+        self.assertEqual(self.model.actions, [])
+        self.assertEqual(read_private(self.path), self.raw)
+        win.desks.discard()
+        self.assertEqual(win.desks.choice, 'Home')
 
     def test_stalled_handshakes_require_own_socket_and_retries(self):
         stalled = self.health.stalled_socket

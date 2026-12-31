@@ -5,6 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const ALPN: &[u8] = b"niri-bridge/desk/1";
 const V2: &[u8] = b"niri-bridge/desk/2";
+const PREVIEW: &[u8] = b"niri-bridge/desk/preview/1";
 const TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) type Link = Box<dyn Duplex>;
 pub(super) trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -112,9 +113,14 @@ pub(super) async fn accept(
     if certs.is_empty() {
         return std::future::pending().await;
     }
-    let server = transport::server_for(local, certs, vec![V2.to_vec(), ALPN.to_vec()])?;
+    let server = transport::server_for(
+        local,
+        certs,
+        vec![V2.to_vec(), ALPN.to_vec(), PREVIEW.to_vec()],
+    )?;
     let listener = TcpListener::bind(&p.address).await?;
     let profile = Arc::new(p.clone());
+    let config = Arc::new(cfg.clone());
     let mut jobs = tokio::task::JoinSet::new();
     let mut serial = 1u64;
     loop {
@@ -126,18 +132,133 @@ pub(super) async fn accept(
                 let tls=tokio_rustls::TlsAcceptor::from(server.clone());
                 let tx=tx.clone();
                 let profile=profile.clone();
+                let config=config.clone();
                 serial+=1;
                 jobs.spawn(async move {
-                    let Ok(Ok(link))=timeout(TIMEOUT,tls.accept(stream)).await else{return};
+                    let Ok(Ok(mut link))=timeout(TIMEOUT,tls.accept(stream)).await else{return};
                     let conn=&link.get_ref().1;
-                    let modern=match conn.alpn_protocol(){Some(V2)=>true,Some(ALPN)=>false,_=>return};
                     let Some([cert])=conn.peer_certificates() else{return};
                     let id=digest(cert);
+                    if conn.alpn_protocol()==Some(PREVIEW) {
+                        // This separate connection can only receive the public
+                        // layout. It never registers a station or takes input.
+                        if id==profile.hub || !profile.members.contains(&id) {return}
+                        let Ok(Ok(current))=tokio::task::spawn_blocking(move||resume(&config,&profile)).await else {return};
+                        let _=timeout(TIMEOUT,write(&mut link,&Preview::from(current))).await;
+                        return;
+                    }
+                    let modern=match conn.alpn_protocol(){Some(V2)=>true,Some(ALPN)=>false,_=>return};
                     let _=serve(Box::new(link),id,serial,modern.then_some(profile.as_ref()),tx).await;
                 });
             }
         }
     }
+}
+
+// This allowlist deliberately omits the host's mobile bindings, LAN
+// addresses, input configuration, files and permissions.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Preview {
+    name: String,
+    hub: String,
+    members: BTreeSet<String>,
+    screens: Vec<Screen>,
+}
+impl From<Profile> for Preview {
+    fn from(p: Profile) -> Self {
+        Self {
+            name: p.name,
+            hub: p.hub,
+            members: p.members,
+            screens: p.screens,
+        }
+    }
+}
+
+pub(super) async fn fetch(
+    cfg: &Config,
+    hub: &str,
+    endpoint: std::net::SocketAddrV4,
+) -> Result<Preview> {
+    let (name, cert) = peer(cfg, hub)?;
+    let identity = Identity::load(&cfg.certificate, &cfg.private_key)?;
+    let mut client = transport::client_config(&identity, cert)?;
+    Arc::get_mut(&mut client).unwrap().alpn_protocols = vec![PREVIEW.to_vec()];
+    let stream = tokio::net::TcpStream::connect(endpoint).await?;
+    let mut tls = tokio_rustls::TlsConnector::from(client)
+        .connect(ServerName::try_from(name.to_owned())?, stream)
+        .await?;
+    ensure!(
+        tls.get_ref().1.alpn_protocol() == Some(PREVIEW)
+            && tls
+                .get_ref()
+                .1
+                .peer_certificates()
+                .is_some_and(|chain| chain.len() == 1 && digest(&chain[0]) == hub),
+        "peer_certificate_changed"
+    );
+    read(&mut tls).await
+}
+
+pub(super) async fn preview(
+    cfg: &Config,
+    hub: &str,
+    host: &str,
+    port: u16,
+) -> Result<serde_json::Value> {
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    ensure!(port >= 1024, "address_invalid");
+    let (name, _) = peer(cfg, hub)?;
+    let me = digest(&transport::load_certificate(&cfg.certificate)?);
+    ensure!(me != hub, "peer_not_found");
+    let ip = if host.is_empty() {
+        discovery::first_address(name)
+            .await
+            .context("desk_address_required")?
+    } else {
+        host.parse::<Ipv4Addr>().context("address_invalid")?
+    };
+    ensure!(ip.is_private(), "address_invalid");
+    let mut endpoint = SocketAddrV4::new(ip, port);
+    let get = |address| timeout(TIMEOUT, fetch(cfg, hub, address));
+    let reply = match get(endpoint).await {
+        Ok(Ok(reply)) => reply,
+        _ if !host.is_empty() => {
+            let other = discovery::alternate(name, ip)
+                .await
+                .context("desk_preview_failed")?;
+            endpoint.set_ip(other);
+            get(endpoint)
+                .await
+                .context("desk_preview_failed")?
+                .context("desk_preview_failed")?
+        }
+        _ => anyhow::bail!("desk_preview_failed"),
+    };
+    ensure!(
+        reply.hub == hub && reply.members.contains(&me) && reply.members.contains(hub),
+        "desk_preview_failed"
+    );
+    ensure!(
+        reply
+            .members
+            .iter()
+            .all(|m| m == &me || cfg.paired_devices.iter().any(|p| &p.fingerprint == m)),
+        "desk_missing_peer"
+    );
+    let draft = Profile {
+        name: reply.name,
+        hub: reply.hub,
+        members: reply.members,
+        screens: reply.screens,
+        android: BTreeMap::new(),
+        shared_edit: false,
+        address: endpoint.to_string(),
+    };
+    draft.validate(cfg, &me)?;
+    seams(&draft.screens, &draft.members)?;
+    Ok(serde_json::to_value(draft)?)
 }
 
 async fn read<T: serde::de::DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> Result<T> {

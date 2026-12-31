@@ -17,6 +17,9 @@ import tempfile
 import time
 
 ERRORS = {
+    'desk_preview_failed': N_('Start sharing on the selected host and include this computer. Both computers need the new desk preview feature.'),
+    'desk_address_required': N_('The host could not be located. Enter its LAN address in Connection settings.'),
+    'desk_missing_peer': N_('Pair with the other computers on this desk first.'),
     'desk_network_changed': N_('The desk or network has changed. No Wi-Fi action was taken.'),
     'desk_reconnect_failed': N_('Could not reconnect Wi-Fi. Reconnect this computer from system settings. Sharing will retry automatically.'),
     'desktop_authorization_pending': N_("Approve pointer control in the desktop authorization dialog to connect."),

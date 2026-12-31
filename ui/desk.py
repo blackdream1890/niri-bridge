@@ -10,6 +10,7 @@ gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk
 
 from canvas import ScreenCanvas, rounded
+import desk_choices as choices
 from desk_health import captions, screens_changed
 from i18n import _
 from model import OperationError, lan_peer_address, phone_peer, split_endpoint
@@ -366,6 +367,7 @@ def device_groups(screens):
 
 def add_mobile(parent, mobiles, groups, key=None):
     dialog = Gtk.Dialog(title=_('Android phone or tablet'), transient_for=parent, modal=True)
+    dialog.get_style_context().add_class('niri-bridge')
     dialog.add_buttons(_('Cancel'), Gtk.ResponseType.CANCEL, _('Save'), Gtk.ResponseType.OK)
     area = dialog.get_content_area()
     area.set_border_width(18)
@@ -377,6 +379,11 @@ def add_mobile(parent, mobiles, groups, key=None):
     pin.set_width_chars(36)
     pin.set_editable(not key)
     tablet = Gtk.CheckButton(label=_('Tablet'))
+    if not key:
+        def set_default_name(check):
+            if label.get_text() in (_('Phone'), _('Tablet')):
+                label.set_text(_('Tablet') if check.get_active() else _('Phone'))
+        tablet.connect('toggled', set_default_name)
     landscape = Gtk.CheckButton(label=_('Landscape'))
     native = Gtk.CheckButton(label=_('Native mouse buttons'))
     native.set_active(existing.get('native_buttons', False))
@@ -427,15 +434,18 @@ class DeskPanel:
         self.window, self.original = window, original
         self.document = dict(version=1, selected='', profiles=[])
         self.saved = self.raw = self.revision = self.live = self.draft = None
+        self.start_preview = False
         self.identity, self.choice = '', LEGACY
         self.dirty = self.loading = self.invalid = False
         self.selector = combo(_('Desk'))
         self.selector.set_hexpand(True)
         self.selector.connect('changed', self.choose)
-        self.new = action(_('New desk'), lambda *_unused: self.edit(True))
-        self.edit_btn = action(_('Devices'), lambda *_unused: self.edit(False))
+        self.new = action(_('Choose devices'), self.pick_devices)
+        self.new.get_style_context().add_class('suggested-action')
+        self.join = action(_('Join a desk'), self.join_desk)
+        self.edit_btn = action(_('Edit'), lambda *_unused: self.edit(False))
         self.delete = action(_('Remove desk'), self.remove)
-        self.header = row(self.selector, self.new, self.edit_btn, self.delete)
+        self.header = row(self.selector, self.new, self.join, self.edit_btn, self.delete)
         page.pack_start(self.header, False, False, 0)
         self.network_message = ''
         self.network_label = Gtk.Label(xalign=0, hexpand=True, wrap=True, max_width_chars=50)
@@ -510,6 +520,7 @@ class DeskPanel:
         self.select(self.active)
 
     def select(self, name):
+        self.start_preview = False
         self.revision = None
         self.loading = True
         self.selector.remove_all()
@@ -630,14 +641,17 @@ class DeskPanel:
         self.original.set_visible(original)
         self.box.set_visible(bool(self.choice))
         self.footer.set_visible(not original or self.dirty)
-        self.header.set_sensitive(not self.invalid and not self.window.busy)
+        blocked = (self.window.poll_data.get('unmanaged') or
+                   (self.window.poll_data.get('status') or {}).get('reason') == 'config_changed')
+        self.header.set_sensitive(not self.invalid and not self.window.busy and not blocked)
         self.edit_btn.set_visible(bool(self.choice))
         self.delete.set_visible(bool(self.choice) and not current)
         self.reset.set_sensitive(self.dirty or not current)
         self.refresh.set_visible(bool(self.leader and current and screens_changed(live)))
         self.auto.set_visible(bool(self.choice))
         start = self.can_start()
-        self.apply.set_label(_('Start sharing') if start else
+        self.apply.set_label(_('Save and start sharing') if self.start_preview and self.dirty and current else
+                             _('Start sharing') if start else
                              _('Apply desk') if current else _('Switch and start sharing'))
         enabled = self.dirty or not current or start
         hint = _('Switching ends current control and starts the selected desk.') if not current else ''
@@ -669,7 +683,7 @@ class DeskPanel:
             except ValueError as exc:
                 hint, enabled = str(exc), False
         self.hint.set_text(_('Sharing is paused') if start else hint)
-        self.apply.set_sensitive(enabled and not self.window.busy and not self.invalid)
+        self.apply.set_sensitive(enabled and not self.window.busy and not self.invalid and not blocked)
         self.box.set_sensitive(not self.window.busy)
         self.footer.set_sensitive(not self.window.busy)
 
@@ -692,6 +706,8 @@ class DeskPanel:
 
     def commit(self, *_unused):
         win = self.window
+        if win.busy or win.poll_data.get('unmanaged') or (win.poll_data.get('status') or {}).get('reason') == 'config_changed':
+            return
         if self.can_start():
             win.toggle()
             return
@@ -706,6 +722,11 @@ class DeskPanel:
             win.notice(_('Check the desk devices and addresses.'), True)
             return
         current = self.choice == self.active
+        start_preview = self.start_preview and self.dirty
+        if (start_preview or not current) and not win.permissions_ready():
+            win.navigate('preferences')
+            win.notice(_('Allow access to the selected input devices first.'), True)
+            return
         live, revision = self.live, self.revision
         model = win.model
         raw, path = self.raw, self.path
@@ -733,7 +754,7 @@ class DeskPanel:
                     save_private(path, raw, doc)
                 except (FileExistsError, OSError, ValueError) as exc:
                     raise OperationError('settings_conflict') from exc
-                if not metadata_only and (running or not current):
+                if not metadata_only and (running or not current or start_preview):
                     model.set_running(True)
             return model.load()
         def done(info):
@@ -743,6 +764,205 @@ class DeskPanel:
             win.populate(info)
             win.notice(_('Desk saved.'))
         win.work(_('Applying desk…'), save, done)
+
+    def stage(self, profile):
+        doc = choices.accept_preview(self.saved, profile, self.identity, self.window.paired_devices)
+        validate(doc, self.identity)
+        if len(json.dumps(doc, ensure_ascii=False, indent=2).encode()) >= 65536:
+            raise ValueError(_('Remove an unused desk first.'))
+        self.document = doc
+        self.dirty = doc != self.saved
+        self.select(profile['name'])
+        self.start_preview = self.window.poll_data.get('service', {}).get('ActiveState') in ('inactive', 'failed')
+        self.update(self.live)
+        self.window.navigate('layout')
+
+    def pick_devices(self, *_unused):
+        win = self.window
+        if self.dirty or not self.saved or self.invalid:
+            win.notice(_('Save or discard other edits first.'), True)
+            return
+        cfg = win.info['config']
+        me = self.identity
+        try:
+            phone = json.loads(read_private(self.path.with_name('phone-device.json')) or b'{}')
+            pcs, phones, shapes = choices.catalogue(self.saved, me, phone)
+        except (OSError, AttributeError, TypeError, ValueError, OperationError):
+            pcs, phones, shapes = choices.catalogue(self.saved, me)
+        live = (self.live or {}).get('displays', {})
+        try:
+            pcs[me] = group(me, cfg['identity']['name'], win.info['outputs'])
+        except (ValueError, KeyError):
+            if me not in pcs:
+                win.notice(_('Choose a display first.'), True)
+                return
+        for key, peer in win.paired_devices.items():
+            if live.get(key):
+                pcs[key] = group(key, peer['name'], live[key])
+            elif key not in pcs:
+                pcs[key] = group(key, peer['name'], {'eDP-1': dict(x=0, y=0, width=1920, height=1200)})
+        dialog = Gtk.Dialog(title=_('Choose devices'), transient_for=win, modal=True)
+        dialog.get_style_context().add_class('niri-bridge')
+        dialog.set_default_size(520, -1)
+        dialog.add_button(_('Cancel'), Gtk.ResponseType.CANCEL)
+        preview = dialog.add_button(_('Preview'), Gtk.ResponseType.OK)
+        preview.get_style_context().add_class('suggested-action')
+        area = dialog.get_content_area()
+        area.set_spacing(14)
+        area.set_border_width(18)
+        title = Gtk.Label(label=_('Host · {name}').format(name=cfg['identity']['name']), xalign=0)
+        title.get_style_context().add_class('section-title')
+        area.pack_start(title, False, False, 0)
+        checks = {}
+        listing = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        status = Gtk.Label(xalign=0, wrap=True, max_width_chars=45)
+        status.get_style_context().add_class('muted')
+
+        def counts(*_args):
+            selected_keys = [k for k, c in checks.items() if c.get_active()]
+            computers = 1 + sum(k in pcs for k in selected_keys)
+            receivers = sum(k in phones for k in selected_keys)
+            preview.set_sensitive(bool(selected_keys))
+            status.set_text(_('Computers {pcs}  ·  Android {mobile}').format(pcs=computers, mobile=receivers)
+                            if selected_keys else _('Select another computer, phone or tablet.'))
+
+        def pick(kind):
+            current = {key for key, check in checks.items() if check.get_active()}
+            if kind == 'pc':
+                wanted = (current & set(pcs)) or (set((self.draft or {}).get('members', [])) - {me}) or set(win.paired_devices)
+            elif kind == 'android':
+                wanted = (current & set(phones)) or set(phones)
+            else:
+                wanted = set(checks)
+            for key, check in checks.items():
+                check.set_active(key in wanted)
+            counts()
+
+        def populate(selected_keys):
+            for child in listing.get_children():
+                listing.remove(child)
+            checks.clear()
+            for key in [*win.paired_devices, *phones]:
+                if key == me:
+                    continue
+                display = (pcs if key in pcs else shapes)[key][0]
+                name = win.paired_devices[key]['name'] if key in pcs else display['label']
+                check = Gtk.CheckButton(label=f"{name}  ·  {choices.device_type(display)}")
+                check.get_child().set_line_wrap(True)
+                check.get_child().set_max_width_chars(42)
+                check.set_active(key in selected_keys)
+                check.connect('toggled', counts)
+                checks[key] = check
+                listing.pack_start(check, False, False, 0)
+            listing.show_all()
+            counts()
+
+        def add(_button, android_only=False):
+            before = set(phones)
+            checked = {key for key, c in checks.items() if c.get_active()}
+            add_mobile(dialog, phones, shapes)
+            added = set(phones) - before
+            populate(added if android_only and added else checked | added)
+
+        only_pc = action(_('Computers only'), lambda *_: pick('pc'))
+        only_pc.set_sensitive(bool(win.paired_devices))
+        area.pack_start(row(only_pc, action(_('This computer + Android'), lambda *_: pick('android') if phones else add(None, android_only=True)),
+                            action(_('All devices'), lambda *_: pick('all'))), False, False, 0)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_propagate_natural_height(True)
+        scroll.set_max_content_height(285)
+        scroll.add(listing)
+        area.pack_start(scroll, True, True, 0)
+        area.pack_start(row(action(_('Add phone or tablet'), add),
+                            action(_('Advanced setup'), lambda *_: dialog.response(Gtk.ResponseType.APPLY))),
+                        False, False, 0)
+        area.pack_start(status, False, False, 0)
+        populate(set())
+        dialog.show_all()
+        while True:
+            answer = dialog.run()
+            if answer == Gtk.ResponseType.APPLY:
+                dialog.destroy()
+                self.edit(True)
+                return
+            if answer != Gtk.ResponseType.OK:
+                break
+            try:
+                chosen = {k for k, check in checks.items() if check.get_active()} | {me}
+                self.stage(choices.propose(self.saved, me, chosen, win.paired_devices,
+                                           pcs, phones, shapes, arrange, validate_map, detected=set(live) | {me}))
+                break
+            except (OperationError, ValueError, KeyError) as exc:
+                status.set_text(str(exc) if str(exc) and not isinstance(exc, KeyError)
+                                else _('Check the desk devices and addresses.'))
+        dialog.destroy()
+
+    def join_desk(self, *_unused):
+        win = self.window
+        if self.dirty or self.invalid or not self.saved:
+            win.notice(_('Save or discard other edits first.'), True)
+            return
+        if not win.paired_devices:
+            win.navigate('pair')
+            win.notice(_('Import the other computer\'s pairing file first.'))
+            return
+        dialog = Gtk.Dialog(title=_('Join a desk'), transient_for=win, modal=True)
+        dialog.get_style_context().add_class('niri-bridge')
+        dialog.set_default_size(450, -1)
+        dialog.add_buttons(_('Cancel'), Gtk.ResponseType.CANCEL, _('Preview'), Gtk.ResponseType.OK)
+        dialog.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
+        area = dialog.get_content_area()
+        area.set_spacing(12)
+        area.set_border_width(18)
+        host = combo(_('Host computer'))
+        host.set_hexpand(True)
+        for key, computer in win.paired_devices.items():
+            host.append(key, computer['name'])
+        address = entry('', _('Host LAN address'))
+        port = Gtk.SpinButton.new_with_range(1024, 65535, 1)
+        port.get_accessible().set_name(_('TCP port'))
+        known = host_addresses(self.saved['profiles'], self.identity, None)
+        def changed(*_args):
+            addr, number = known.get(host.get_active_id(), ('', 42420))
+            address.set_text(addr)
+            port.set_value(number)
+        host.connect('changed', changed)
+        if self.draft and self.draft['hub'] in win.paired_devices:
+            host.set_active_id(self.draft['hub'])
+        else:
+            host.set_active(0)
+        area.pack_start(row(_('Host computer'), host), False, False, 0)
+        advanced = Gtk.Expander(label=_('Connection settings'))
+        advanced.add(row(address, _('TCP port'), port))
+        area.pack_start(advanced, False, False, 0)
+        warning = Gtk.Label(xalign=0, wrap=True, max_width_chars=46)
+        warning.set_text(_('Start sharing on the host first. Joining requires a preview.'))
+        area.pack_start(warning, False, False, 0)
+        dialog.show_all()
+        while dialog.run() == Gtk.ResponseType.OK:
+            key = host.get_active_id()
+            try:
+                ip = lan_peer_address(address.get_text()) if address.get_text().strip() else ''
+            except OperationError as exc:
+                warning.set_text(str(exc))
+                continue
+            number = port.get_value_as_int()
+            def show(profile):
+                try:
+                    if self.dirty or profile['hub'] != key or profile['android']:
+                        raise ValueError
+                    self.stage(profile)
+                    win.notice_revealer.set_reveal_child(False)
+                except (KeyError, ValueError, TypeError, OperationError) as exc:
+                    win.notice(str(exc) if isinstance(exc, (ValueError, OperationError)) and str(exc)
+                               else _('Check the desk devices and addresses.'), True)
+            def load():
+                return win.model.manage('preview-desk', '--config', win.model.config, '--hub', key,
+                                        '--address', ip, '--port', number)
+            win.work(_('Reading the host’s desk…'), load, show)
+            break
+        dialog.destroy()
 
     def edit(self, new):
         win = self.window
@@ -758,6 +978,7 @@ class DeskPanel:
         mobiles = copy.deepcopy(old['android']) if old else {}
         dialog = Gtk.Dialog(title=_('New desk') if new else _('Desk devices'), transient_for=win, modal=True)
         dialog.add_buttons(_('Cancel'), Gtk.ResponseType.CANCEL, _('Preview'), Gtk.ResponseType.OK)
+        dialog.get_widget_for_response(Gtk.ResponseType.OK).get_style_context().add_class('suggested-action')
         area = dialog.get_content_area()
         area.set_border_width(18)
         area.set_spacing(12)
@@ -887,6 +1108,8 @@ class DeskPanel:
                     else:
                         parts[key] = group(key, peer['name'], {'eDP-1': dict(x=0, y=0, width=1920, height=1200)})
                 bindings = mobiles if local == leader else {}
+                if old and old['hub'] == leader and leader != local:
+                    parts.update({k: v for k, v in groups.items() if k.startswith('m-')})
                 parts.update({k: groups[k] for k in bindings})
                 order = list(dict.fromkeys([k for k in groups if k in parts] + list(parts))) if old else list(parts)
                 screens = arrange([parts[k] for k in order])

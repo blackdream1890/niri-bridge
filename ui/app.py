@@ -255,6 +255,8 @@ class Window(Gtk.ApplicationWindow):
         row = box(False, 12)
         self.map_legend = text('', 'muted')
         row.pack_start(self.map_legend, True, True, 0)
+        self.quick_devices = button(_('Choose devices'), lambda *_: self.desks.pick_devices())
+        row.pack_end(self.quick_devices, False, False, 0)
         row.pack_end(button(_("Arrange screens"), lambda *_unused: self.navigate('layout')), False, False, 0)
         page.pack_start(row, False, False, 0)
 
@@ -839,7 +841,7 @@ class Window(Gtk.ApplicationWindow):
         elif status.get('reason') == 'layout_ids_invalid':
             title, description, badge = _('Review screen connections'), _('The computers have no matching screen connections. Open Screen connections to review both endpoints.'), _('Connections need review')
         elif status.get('reason') == 'desk_mismatch':
-            title, description, badge = _('Different desks selected'), _('Choose the same desk name, host and computers in Screen connections on both sides.'), _('Check desk')
+            title, description, badge = _('Different desks selected'), _('Check the devices on the host. On the other computers, open Screen connections and choose Join a desk.'), _('Check desk')
         elif status.get('reason') == 'protocol_mismatch':
             title, description, badge = _('Update both computers'), _('Install the same NiriBridge version on both computers.'), _('Version mismatch')
         elif connected:
@@ -960,6 +962,7 @@ class Window(Gtk.ApplicationWindow):
 
     def update_controls(self):
         self.phone.update()
+        self.quick_devices.set_sensitive(not self.busy and bool(self.desks.saved) and not self.desks.invalid)
         self.desks.update((self.poll_data.get('status') or {}).get('desk'))
         self.nav['phone'].set_visible(not self.desks.active)
         if self.desks.active and self.stack.get_visible_child_name() == 'phone':

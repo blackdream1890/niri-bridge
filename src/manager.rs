@@ -466,6 +466,9 @@ pub fn error_code(error: &anyhow::Error) -> &'static str {
         "config_exists",
         "session_locked",
         "peer_offline",
+        "desk_preview_failed",
+        "desk_address_required",
+        "desk_missing_peer",
         "layout_unconfirmed",
     ];
     for cause in error.chain() {
@@ -478,6 +481,17 @@ pub fn error_code(error: &anyhow::Error) -> &'static str {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    /// Preview a paired host's active desk without joining or saving.
+    PreviewDesk {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        hub: String,
+        #[arg(long, default_value = "")]
+        address: String,
+        #[arg(long, default_value_t = 42420)]
+        port: u16,
+    },
     Show {
         #[arg(long)]
         config: PathBuf,
@@ -521,6 +535,12 @@ pub enum Command {
 pub fn run(command: Command) {
     let outcome = (|| -> Result<serde_json::Value> {
         Ok(match command {
+            Command::PreviewDesk {
+                config,
+                hub,
+                address,
+                port,
+            } => crate::bridge::preview_desk(&config, &hub, &address, port)?,
             Command::Show { config } => serde_json::to_value(view(&config)?)?,
             Command::Save { config, request } => {
                 serde_json::json!({"revision":save(&config,serde_json::from_slice(&fs::read(request)?)?)?})

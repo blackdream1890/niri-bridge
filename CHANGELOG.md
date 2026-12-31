@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+
+- Choose the computers, phones and tablets to share with. Preview a saved arrangement or a new layout before starting. Switch between computers only, this computer with Android, or a custom selection.
+- Join a paired host from a read-only, authenticated preview. Only invited computers can request the layout. Joining requires confirmation and existing computer pairings.
+- Refresh changed display groups while preserving offline outputs. Check Android identities when joining a shared layout. The signed Android 1.2.0 companion is unchanged.
+
 ## 1.3.0
 
 - Show connection problems and receiver status on the desk. Start a paused desk directly from Screen connections and preview a saved desk that matches the local network.

@@ -296,6 +296,20 @@ async fn three_identities_share_one_desk_over_two_independent_tls_links() -> Res
             };
             links.push(client);
         }
+        // A preview uses a separate authenticated connection. It must
+        // neither claim a station slot nor publish the host's bindings.
+        let mut client_cfg = cfg.clone();
+        client_cfg.certificate = cfg.paired_devices[1].certificate.clone();
+        client_cfg.private_key = client_cfg.certificate.with_file_name("identity.key.pem");
+        let preview = net::fetch(&client_cfg, &p.hub, p.address.parse()?).await?;
+        let public = serde_json::to_value(preview)?;
+        assert_eq!(public["name"], p.name);
+        assert_eq!(public["members"].as_array().unwrap().len(), 3);
+        assert_eq!(public["screens"].as_array().unwrap().len(), 3);
+        assert_eq!(public.as_object().unwrap().len(), 4);
+        for private in ["android", "address", "shared_edit", "private_key"] {
+            assert!(public.get(private).is_none());
+        }
         let mut jobs = tokio::task::JoinSet::new();
         let mut endpoints = vec![];
         for stream in links {

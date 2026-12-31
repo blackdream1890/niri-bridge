@@ -156,6 +156,57 @@ pub(super) async fn alternate(name: &str, saved: Ipv4Addr) -> Option<Ipv4Addr> {
     (lan == actual).then_some(replacement)
 }
 
+/// For a user-requested join with no saved address, ask only for the selected,
+/// already paired name. A multihomed computer must specify the address.
+pub(super) async fn first_address(name: &str) -> Option<Ipv4Addr> {
+    let name = hostname(name)?;
+    let lan = tokio::task::spawn_blocking(|| -> Option<Lan> {
+        let output = std::process::Command::new("/usr/bin/ip")
+            .args(["-j", "-4", "address", "show", "up"])
+            .output()
+            .ok()?;
+        let devices: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+        let mut found = None;
+        for row in devices.as_array()? {
+            let dev = row["ifname"].as_str()?;
+            if dev.contains('/')
+                || !Path::new("/sys/class/net")
+                    .join(dev)
+                    .join("device")
+                    .exists()
+            {
+                continue;
+            }
+            for a in row["addr_info"].as_array()? {
+                let local = a["local"].as_str()?.parse::<Ipv4Addr>().ok()?;
+                if !local.is_private() {
+                    continue;
+                }
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(Lan {
+                    index: row["ifindex"].as_i64()?.try_into().ok()?,
+                    local,
+                    prefix: a["prefixlen"].as_u64()?.try_into().ok()?,
+                });
+            }
+        }
+        found
+    })
+    .await
+    .ok()??;
+    let candidates = records(lan, &name).await.ok()?;
+    let ip = *candidates.first()?;
+    if candidates.len() != 1 {
+        return None;
+    }
+    let actual = tokio::task::spawn_blocking(move || link_for(ip))
+        .await
+        .ok()??;
+    (actual == lan).then_some(ip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

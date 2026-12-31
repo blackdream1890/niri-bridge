@@ -232,6 +232,13 @@ pub(super) async fn run(
                 match msg {
                     Down::DeskMismatch=>anyhow::bail!("desk_mismatch"),
                     Down::View{view,keep_session}=>{
+                        // A preview is consent for a specific set of devices.
+                        // A late host-side edit may not silently add a receiver.
+                        if modern {
+                            let receivers = |screens:&[Screen]| screens.iter().filter(|s|s.mobile())
+                                .map(|s|s.id.clone()).collect::<BTreeSet<_>>();
+                            ensure!(receivers(&view.screens)==receivers(&p.screens), "desk_mismatch");
+                        }
                         let links=seams(&view.screens,&p.members)?;
                         ensure!(view.online.iter().all(|id|view.screens.iter().any(|s|&s.id==id))
                             && view.displays.get(me)==Some(&desktop.outputs) && view.revision>seat.revision,"invalid desk state");

@@ -39,6 +39,30 @@ struct Mobile {
     native_buttons: bool,
 }
 
+pub(crate) fn preview_desk(
+    path: &Path,
+    hub: &str,
+    address: &str,
+    port: u16,
+) -> Result<serde_json::Value> {
+    let cfg = Config::load(path)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            ensure!(
+                crate::session::current_status().await? == Status::Unlocked,
+                "session_locked"
+            );
+            timeout(
+                Duration::from_secs(8),
+                net::preview(&cfg, hub, address, port),
+            )
+            .await
+            .context("desk_preview_failed")?
+        })
+}
+
 pub(super) fn selected(cfg: &Config) -> Result<Option<Profile>> {
     let Some(dir) = cfg.source_path.as_ref().and_then(|p| p.parent()) else {
         return Ok(None);
