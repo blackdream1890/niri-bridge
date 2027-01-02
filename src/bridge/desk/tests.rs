@@ -3,6 +3,41 @@ use super::*;
 use crate::desktop::{LogicalOutput, Transform};
 use crate::geometry::{Boundary, Edge};
 
+#[test]
+fn desk_link_failures_preserve_evidence_without_claiming_a_firewall_block() {
+    use std::io::{Error, ErrorKind};
+    for (kind, expected) in [
+        (ErrorKind::NetworkDown, "desk_network_down"),
+        (ErrorKind::NetworkUnreachable, "desk_network_down"),
+        (ErrorKind::AddrNotAvailable, "desk_network_down"),
+        (ErrorKind::HostUnreachable, "desk_unreachable"),
+        (ErrorKind::ConnectionRefused, "desk_refused"),
+        (ErrorKind::TimedOut, "desk_timeout"),
+        (ErrorKind::ConnectionReset, "connection_failed"),
+    ] {
+        let failure = anyhow::Error::from(Error::from(kind)).context("attempt failed");
+        assert_eq!(net::failure_code(&failure), expected);
+        if expected != "connection_failed" {
+            assert_eq!(
+                crate::manager::error_code(&failure.context(expected)),
+                expected
+            );
+        }
+    }
+    assert_eq!(
+        net::failure_code(&anyhow::anyhow!("peer_certificate_changed")),
+        "authentication_failed"
+    );
+}
+
+#[tokio::test]
+async fn elapsed_desk_connect_is_reported_as_a_timeout() {
+    let expired = timeout(Duration::ZERO, std::future::pending::<()>())
+        .await
+        .unwrap_err();
+    assert_eq!(net::failure_code(&expired.into()), "desk_timeout");
+}
+
 fn screen(id: &str, x: i32, y: i32, width: i32, height: i32) -> Screen {
     Screen {
         id: id.into(),

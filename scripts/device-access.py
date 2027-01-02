@@ -349,8 +349,9 @@ def firewall_install(path, expected):
         inventory = firewall_inventory()
         entry = next((r for r in state['rules'] if firewall_key(r['plan']) == firewall_key(data)), None)
         if entry and owned_firewall_rule(inventory, entry):
-            entry['status'] = 'installed'
-            save_firewall_state(state)
+            if entry['status'] != 'installed':
+                entry['status'] = 'installed'
+                save_firewall_state(state)
             return {'ok': True, 'already_allowed': True, 'managed': True}
         matches = matching_firewall_rules(inventory, data)
         if matches:

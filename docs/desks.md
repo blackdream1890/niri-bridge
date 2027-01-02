@@ -10,7 +10,11 @@ If the phone repeatedly disconnects after switching apps, check background limit
 
 If two computers are waiting for members, check their desk names. Select devices on one host and use **Join a desk** on the others. When several hosts are possible, select the one already sharing the intended desk.
 
+After a temporary interruption, the desk waits for the previous member to return. **Connection details** shows local addresses, the host and desk port. The failure count comes from actual failed attempts. A timeout only means the host did not respond in time. Missing routes, refusal, pairing failures and mismatched desks have separate messages. Recovery requires the returning device and local input readiness. Other offline screens remain offline.
+
 If only one computer cannot join, check that the host invited it. If UFW needs a rule, on the host open **Overview → Allow a computer to join**. Choose the missing computer and enter its LAN address. Review the source, local address, interface and port before authorizing. Retry from the joining computer. Pairing is unchanged.
+
+From 1.4.2, the private `lan-permissions.json` file stores up to 128 digests of confirmed permissions scoped to configuration, paired identity, source, destination, interface and port. These hints reduce repeat prompts. Older grants may have no record. If an administrator removes a rule, check the address under **Devices & pairing** and choose **Check and restore rule**. Granting permission alone cannot confirm a connection.
 
 If attempts to connect go unanswered, check the host named in the message. When incoming requests repeatedly stall, the host checks which network interface is involved. For a direct Wi-Fi link managed by NetworkManager, choose **Reconnect Wi-Fi** on the host. Confirming may briefly interrupt other applications on that computer. NiriBridge checks device availability and input readiness again after reconnecting.
 

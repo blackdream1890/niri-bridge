@@ -7,6 +7,30 @@ const ALPN: &[u8] = b"niri-bridge/desk/1";
 const V2: &[u8] = b"niri-bridge/desk/2";
 const PREVIEW: &[u8] = b"niri-bridge/desk/preview/1";
 const TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Classify only the last attempted transport, after normal discovery.
+/// A timeout is not evidence of a firewall decision.
+pub(super) fn failure_code(error: &anyhow::Error) -> &'static str {
+    use std::io::ErrorKind;
+    let code = connection_error_code(error);
+    if code != "connection_failed" {
+        return code;
+    }
+    match error
+        .downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind)
+    {
+        Some(
+            ErrorKind::NetworkDown | ErrorKind::NetworkUnreachable | ErrorKind::AddrNotAvailable,
+        ) => "desk_network_down",
+        Some(ErrorKind::HostUnreachable) => "desk_unreachable",
+        Some(ErrorKind::ConnectionRefused) => "desk_refused",
+        Some(ErrorKind::TimedOut) => "desk_timeout",
+        _ if error.is::<tokio::time::error::Elapsed>() => "desk_timeout",
+        _ => "connection_failed",
+    }
+}
+
 pub(super) type Link = Box<dyn Duplex>;
 pub(super) trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Duplex for T {}
@@ -221,21 +245,24 @@ pub(super) async fn preview(
     };
     ensure!(ip.is_private(), "address_invalid");
     let mut endpoint = SocketAddrV4::new(ip, port);
-    let get = |address| timeout(TIMEOUT, fetch(cfg, hub, address));
-    let reply = match get(endpoint).await {
-        Ok(Ok(reply)) => reply,
-        _ if !host.is_empty() => {
-            let other = discovery::alternate(name, ip)
-                .await
-                .context("desk_preview_failed")?;
-            endpoint.set_ip(other);
-            get(endpoint)
-                .await
-                .context("desk_preview_failed")?
-                .context("desk_preview_failed")?
-        }
-        _ => anyhow::bail!("desk_preview_failed"),
-    };
+    let get =
+        async |address| -> Result<Preview> { timeout(TIMEOUT, fetch(cfg, hub, address)).await? };
+    let mut result = get(endpoint).await;
+    if !host.is_empty()
+        && let Err(error) = &result
+        && connection_error_code(error) == "connection_failed"
+        && let Some(other) = discovery::alternate(name, ip).await
+    {
+        endpoint.set_ip(other);
+        result = get(endpoint).await;
+    }
+    let reply = result.map_err(|error| {
+        let code = match failure_code(&error) {
+            "connection_failed" => "desk_preview_failed",
+            other => other,
+        };
+        error.context(code)
+    })?;
     ensure!(
         reply.hub == hub && reply.members.contains(&me) && reply.members.contains(hub),
         "desk_preview_failed"

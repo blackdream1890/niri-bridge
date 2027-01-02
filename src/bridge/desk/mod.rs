@@ -274,6 +274,7 @@ pub(super) async fn run(
             s.peer_name = initial.name.clone();
             s.connection = if ready { "connecting" } else { "paused" }.into();
             if !ready {
+                s.desk_failures = 0;
                 s.reason = Some("session_locked".into());
             } else if s.reason.as_deref() == Some("session_locked") {
                 s.reason = None;
@@ -339,19 +340,26 @@ pub(super) async fn run(
                 "desk pad setup failed" => "touchpad setup",
                 "desk activity failed" => "physical input",
                 "desk route failed" => "touchpad routing",
-                _ => connection_error_code(&e),
+                _ => net::failure_code(&e),
             };
             eprintln!("Desk connection interrupted ({reason}).");
             control.update(|s| {
+                let was_online = s.desk.is_some();
                 s.connection = "connecting".into();
                 s.capture_ready = false;
                 s.desk = None;
                 s.role = "local".into();
+                s.latency_ms = None;
+                s.peer_unlocked = None;
+                s.desk_failures = s.desk_failures.saturating_add(1);
                 s.reason = Some(
-                    if reason == "desk_mismatch" {
-                        reason
-                    } else {
-                        connection_error_code(&e)
+                    match reason {
+                        "input validation" | "input backend" | "screen placement"
+                        | "capture backend" | "touchpad setup" | "physical input"
+                        | "touchpad routing" => "desk_input_failed",
+                        "delayed send" | "delivery failed" => "desk_interrupted",
+                        "connection_failed" | "desk_timeout" if was_online => "desk_interrupted",
+                        other => other,
                     }
                     .into(),
                 );

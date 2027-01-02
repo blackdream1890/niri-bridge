@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.2
+
+- Distinguish missing routes, unreachable hosts, refused connections, timeouts, interrupted sessions and input failures. Show failed attempts and connection details while a desk retries.
+- Keep previously connected computers out of first-time LAN setup during a disconnect. Show a recovery only after the device returns and local input is ready. Other offline screens remain visible.
+- Remember exact reviewed LAN permissions privately. Rechecking a previous approval requires a deliberate action. An existing managed UFW rule no longer rewrites its installation record.
+- The signed Android 1.2.0 APK is unchanged.
+
 ## 1.4.1
 
 - Offer a matching saved desk when a computer that used to host a desk is now alone on a different LAN. Read the current layout from the paired host before switching.

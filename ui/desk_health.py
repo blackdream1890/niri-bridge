@@ -15,6 +15,8 @@ from i18n import _
 from model import OperationError, lan_peer_address, split_endpoint
 
 NMCLI = '/usr/bin/nmcli'
+RETRY_REASONS = (None, 'connection_failed', 'desk_interrupted', 'desk_network_down',
+                 'desk_unreachable', 'desk_timeout', 'desk_refused')
 
 
 @dataclass(frozen=True)
@@ -63,7 +65,7 @@ def context_key(data, profile, identity):
             or identity not in profile['members'] or type(pid) is not int or pid <= 0 or str(pid) != data['service'].get('MainPID')
             or status.get('peer_name') != profile['name'] or not status.get('local_unlocked')
             or status.get('role') != 'local' or status.get('configuring')
-            or status.get('reason') not in (None, 'connection_failed')):
+            or status.get('reason') not in RETRY_REASONS):
         return None
     host = identity == profile['hub']
     view = status.get('desk') or {}
@@ -71,6 +73,7 @@ def context_key(data, profile, identity):
         # Half-open sockets are unauthenticated. Never suggest resetting a
         # network when a second computer is already using the desk.
         if (not view or screens_changed(view) or set(view.get('displays', {})) != {identity}
+                or set(view.get('online', [])) != {identity}
                 or not set(profile['members']) - {identity}):
             return None
     elif view or status.get('connection') != 'connecting':
@@ -200,6 +203,63 @@ def captions(screens, view, active, identity):
     return result
 
 
+class DeskProgress:
+    """Track verified membership on the GTK thread, independently of polling frequency."""
+    def __init__(self):
+        self.reset(None)
+
+    def reset(self, key):
+        self.key = key
+        self.scope = None
+        self.seen = set()
+        self.pending = set()
+        self.restored = set()
+        self.approved = set()
+        self.until = 0
+
+    def permission_checked(self, prepared):
+        scope = prepared.get('desk')
+        if scope and scope == self.scope:
+            self.approved.add(prepared['fingerprint'])
+
+    def update(self, data, profile, me):
+        status = data.get('status') or {}
+        service = data.get('service', {})
+        pid = status.get('pid')
+        if (not profile or data.get('unmanaged') or service.get('ActiveState') != 'active'
+                or not status.get('local_unlocked') or status.get('configuring')
+                or status.get('reason') == 'config_changed' or status.get('peer_name') != profile['name']
+                or type(pid) is not int or pid <= 0 or str(pid) != service.get('MainPID')):
+            if self.key is not None:
+                self.reset(None)
+            return
+        key = (pid, status.get('config_path'), me, profile['hub'], profile['address'],
+               profile['name'], frozenset(profile['members']))
+        if key != self.key:
+            self.reset(key)
+        self.scope = (profile['name'], profile['address'], pid)
+        view = status.get('desk') or {}
+        # A member only owns the link to the host. It cannot determine why
+        # other computers or mobile receivers have left the desk.
+        peers = set(profile['members']) - {me} if me == profile['hub'] else {profile['hub']}
+        online = peers.intersection(view.get('online', []))
+        self.approved.difference_update(online)
+        self.seen.update(online)
+        self.pending.update(self.seen - online)
+        if (me != profile['hub'] and status.get('desk_failures', 0) > 0
+                and status.get('reason') in RETRY_REASONS):
+            self.pending.add(profile['hub'])
+        now = time.monotonic()
+        if now >= self.until or not self.restored <= online:
+            self.restored.clear()
+        recovered = self.pending & online
+        if (recovered and status.get('connection') == 'connected'
+                and status.get('capture_ready') and not status.get('reason')):
+            self.pending -= recovered
+            self.restored = recovered
+            self.until = now + 6
+
+
 class DeskHealth:
     """The UI has at most one background poll in flight. Never block GTK."""
     def __init__(self):
@@ -265,7 +325,7 @@ def screens_changed(view):
                           or any(v[0] == 'reposition' for v in view.get('phones', {}).values())))
 
 
-def advice(profile, me, status, event):
+def advice(profile, me, status, event, progress=None):
     """Prefer observed network failures to guesses about offline screens."""
     view = status.get('desk') or {}
     screens = view.get('screens') or profile['screens']
@@ -273,18 +333,40 @@ def advice(profile, me, status, event):
     host = names.get(profile['hub'], _('Host computer'))
     if screens_changed(view):
         return _('Review screen connections'), _('Screens changed. Use detected screens to update the layout.')
+    reason = status.get('reason')
+    if not view and me != profile['hub'] and reason in RETRY_REASONS and (reason or event):
+        if reason == 'desk_network_down':
+            return _('No local network route'), _('Check this computer’s LAN connection. Sharing will retry automatically.')
+        if reason == 'desk_unreachable':
+            return (_('Cannot reach {host}').format(host=host),
+                    _('Check that both computers are on the same LAN. Reconnection is automatic.'))
+        if reason == 'desk_refused':
+            return (_('{host} refused the connection').format(host=host),
+                    _('Start sharing on {host} and check port {port}.').format(
+                        host=host, port=split_endpoint(profile['address'])[1]))
+        if reason == 'desk_interrupted':
+            return (_('Lost connection to {host}').format(host=host),
+                    _('Reconnecting automatically. Your pairing and layout are saved.'))
+        if event or reason == 'desk_timeout':
+            return (_('No reply from {host}').format(host=host),
+                    _('Check that {host} is awake and sharing. No need to repeat a previous LAN approval.').format(host=host))
+        return (_('Connecting to {host}').format(host=host),
+                _('Check that {host} is sharing this desk. Reconnection is automatic.').format(host=host))
     if event and event.direction == 'in':
         return (_('An incoming connection is incomplete'),
                 _('The sender is not yet verified. Check sharing on the other computer before reconnecting this network.'))
-    if event:
-        return (_('No reply from {host}').format(host=host),
-                _('On {host}, check the desk members. If LAN access is needed, open Overview → Allow a computer to join and enter {address}.').format(
-                    host=host, address=event.local))
     if not view and me == profile['hub']:
         return _('Waiting for desk devices'), _('Checking the local session and input devices…')
     if not view:
         return (_('Waiting for desk devices'),
                 _('Start this desk on {host} and check its LAN address.').format(host=host))
+    absent_pcs = set(profile['members']) - set(view['online'])
+    if progress and absent_pcs and absent_pcs <= progress.approved:
+        return (_('Waiting for {devices}').format(devices=', '.join(names[k] for k in names if k in absent_pcs)),
+                _('LAN access was approved. Check the desk on the other computer. An address change may require a new rule.'))
+    if progress and absent_pcs and absent_pcs <= progress.pending:
+        return (_('Disconnected · {devices}').format(devices=', '.join(names[k] for k in names if k in absent_pcs)),
+                _('Waiting for automatic reconnection. If the address changed, check Devices & pairing.'))
     for state, message in (
             ('pairing', _('Confirm the connection on {device}.')),
             ('locked', _('Unlock {device} and start sharing there.')),

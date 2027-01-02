@@ -259,6 +259,7 @@ pub(super) async fn run(
                             s.local=Some(local);
                             s.connection=if online{"connected"}else{"waiting"}.into();
                             s.peer_unlocked=Some(online);
+                            s.desk_failures=0;
                             s.reason=None;
                         });
                     }

@@ -899,7 +899,7 @@ class DeskPanel:
                                 else _('Check the desk devices and addresses.'))
         dialog.destroy()
 
-    def join_desk(self, *_unused):
+    def join_desk(self, *_unused, check_address=False):
         win = self.window
         if self.dirty or self.invalid or not self.saved:
             win.notice(_('Save or discard other edits first.'), True)
@@ -923,7 +923,8 @@ class DeskPanel:
         address = entry('', _('Host LAN address'))
         port = Gtk.SpinButton.new_with_range(1024, 65535, 1)
         port.get_accessible().set_name(_('TCP port'))
-        preferred = self.draft if self.draft and self.draft['hub'] != self.identity else None
+        source = selected(self.saved, self.active) if check_address else self.draft
+        preferred = source if source and source['hub'] != self.identity else None
         if win.recommended and self.choice == self.active:
             preferred = selected(self.saved, win.recommended)
         known = host_addresses(self.saved['profiles'], self.identity, preferred)
@@ -948,6 +949,7 @@ class DeskPanel:
             host.set_active(0)
         area.pack_start(row(_('Host computer'), host), False, False, 0)
         advanced = Gtk.Expander(label=_('Connection settings'))
+        advanced.set_expanded(check_address)
         advanced.add(row(address, _('TCP port'), port))
         area.pack_start(advanced, False, False, 0)
         warning = Gtk.Label(xalign=0, wrap=True, max_width_chars=46)
@@ -976,7 +978,7 @@ class DeskPanel:
         def show(result):
             profile, local = result
             if local:
-                win.notice(_('Could not join {host}. Check that it selected this computer. If needed, on {host} open Overview → Allow a computer to join and enter {address}.').format(
+                win.notice(_('Could not read the desk on {host}. Check that it invited this computer and is sharing. This computer’s LAN address is {address}.').format(
                     host=host, address=local), True)
                 return
             try:

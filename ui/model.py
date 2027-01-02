@@ -17,6 +17,12 @@ import tempfile
 import time
 
 ERRORS = {
+    'desk_network_down': N_('This computer has no route to the desk. Check its LAN connection.'),
+    'desk_unreachable': N_('The host is unreachable. Check that both computers are on the same LAN.'),
+    'desk_refused': N_('The host refused the connection. Check that sharing is running on the selected port.'),
+    'desk_timeout': N_('The host did not respond in time. Check that it is online and sharing.'),
+    'authentication_failed': N_('Pairing verification failed. Check the paired computer and certificate.'),
+    'protocol_mismatch': N_('This host does not support the requested connection. Update both computers.'),
     'desk_preview_failed': N_('Start sharing on the selected host and include this computer. Both computers need the new desk preview feature.'),
     'desk_address_required': N_('The host could not be located. Enter its LAN address in Connection settings.'),
     'desk_missing_peer': N_('Pair with the other computers on this desk first.'),
@@ -128,6 +134,7 @@ class Model:
         self.binary = str(binary or os.environ.get('NIRI_BRIDGE_BIN') or Path.home() / '.local/bin/niri-bridge')
         self.helper = str(helper or os.environ.get('NIRI_BRIDGE_INPUT_HELPER') or Path.home() / '.local/bin/niri-bridge-setup-input')
         self.control_path = str(Path(os.environ.get('XDG_RUNTIME_DIR', '/nonexistent')) / 'niri-bridge/control.sock')
+        self._recent_permissions = []
 
     def command(self, arguments, timeout=12):
         try:
@@ -434,6 +441,26 @@ class Model:
         if lan_peer_address(plan['peer']) != peer or lan_peer_address(plan['local']) == peer:
             raise OperationError('firewall_plan_invalid')
 
+    def _permission_history(self, fingerprint, digest, *, remember=False):
+        """UI hint only. Never use it to authorize or skip a requested rule check."""
+        from phone import read_private, save_private
+        path = self.config.with_name('lan-permissions.json')
+        key = hashlib.sha256(f'{self.config.resolve()}\0{fingerprint}\0{digest}'.encode()).hexdigest()
+        if remember:
+            self._recent_permissions = ([k for k in self._recent_permissions if k != key] + [key])[-128:]
+        try:
+            raw = read_private(path)
+            entries = [] if raw is None else json.loads(raw)
+            if (not isinstance(entries, list) or len(entries) > 128 or
+                    any(not isinstance(k, str) or not re.fullmatch('[0-9a-f]{64}', k) for k in entries)):
+                raise ValueError
+            if remember and key not in entries:
+                save_private(path, raw, (entries + [key])[-128:])
+            return key in entries or key in self._recent_permissions
+        except (ValueError, RecursionError, OSError):
+            # A broken user hint must not mask a successful administrator action.
+            return key in self._recent_permissions
+
     def prepare_firewall(self, peer, revision, fingerprint, desk=None):
         peer = lan_peer_address(peer)
         name, port = self._firewall_context(revision, fingerprint, desk)
@@ -457,7 +484,8 @@ class Model:
         self._firewall_context(revision, fingerprint, desk)
         return {'plan': plan, 'bytes': raw, 'sha256': digest, 'revision': revision,
                 'fingerprint': fingerprint, 'config': str(self.config.resolve()),
-                'name': name, 'peer': peer, 'desk': desk}
+                'name': name, 'peer': peer, 'desk': desk,
+                'previously_allowed': self._permission_history(fingerprint, digest)}
 
     def grant_firewall(self, prepared):
         if prepared.get('config') != str(self.config.resolve()):
@@ -494,8 +522,11 @@ class Model:
                 with tempfile.NamedTemporaryFile(dir=directory, suffix='.json') as file:
                     file.write(raw)
                     file.flush()
-                    return self._firewall_command(['pkexec', '/usr/bin/python3', self.helper,
+                    result = self._firewall_command(['pkexec', '/usr/bin/python3', self.helper,
                         'firewall-install', '--plan', file.name, '--sha256', prepared['sha256']], timeout=180)
+            if type(result.get('already_allowed')) is bool:
+                self._permission_history(prepared['fingerprint'], prepared['sha256'], remember=True)
+            return result
         except OSError as error:
             raise OperationError('settings_permissions') from error
         finally:

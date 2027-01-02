@@ -738,6 +738,41 @@ class LanFirewallModelTests(unittest.TestCase):
         self.assertFalse(any(call[0] == 'pkexec' for call in self.calls))
         self.assertTrue(self.model.grant_firewall(prepared)['ok'])
 
+    def test_only_confirmed_plan_is_remembered_and_scoped_to_identity_and_address(self):
+        prepared = self.prepare()
+        self.assertFalse(prepared.get('previously_allowed'))
+        self.model.grant_firewall(prepared)
+        self.assertTrue(self.prepare()['previously_allowed'])
+        fresh = Model(self.model.config)
+        self.assertTrue(fresh._permission_history(prepared['fingerprint'], self.digest))
+        for field, value in [('interface', 'lan1'), ('port', 42421), ('local', '192.168.50.12')]:
+            updated = json.dumps(dict(self.plan, **{field: value}), indent=1).encode() + b'\n'
+            self.assertFalse(fresh._permission_history(prepared['fingerprint'], hashlib.sha256(updated).hexdigest()))
+        history = self.model.config.with_name('lan-permissions.json')
+        self.assertEqual(history.stat().st_mode & 0o777, 0o600)
+        for value in [self.plan['peer'], self.plan['local'], self.view['peer']['fingerprint']]:
+            self.assertNotIn(value, history.read_text())
+        with mock.patch.dict(self.view['peer'], fingerprint='1'*64):
+            self.assertFalse(self.prepare()['previously_allowed'])
+        self.plan['peer'] = '192.168.50.21'
+        self.raw = json.dumps(self.plan).encode()
+        self.digest = hashlib.sha256(self.raw).hexdigest()
+        self.assertFalse(self.prepare()['previously_allowed'])
+        self.assertEqual(sum(call[0] == 'pkexec' for call in self.calls), 1)
+
+    def test_cancellation_and_corrupt_receipts_never_look_like_permission(self):
+        path = self.model.config.with_name('lan-permissions.json')
+        path.write_bytes(b'not valid json')
+        path.chmod(0o600)
+        self.privileged_result = (126, {})
+        with self.assertRaises(OperationError):
+            self.model.grant_firewall(self.prepare())
+        self.assertFalse(self.prepare()['previously_allowed'])
+        self.privileged_result = (0, dict(ok=True, already_allowed=True))
+        self.assertTrue(self.model.grant_firewall(self.prepare())['ok'])
+        self.assertTrue(self.prepare()['previously_allowed'])
+        self.assertEqual(path.read_bytes(), b'not valid json')
+
     def test_plan_and_privilege_bind_exact_bytes_port_and_digest_without_service_changes(self):
         prepared = self.prepare()
         self.assertEqual(len(self.calls), 1)
@@ -993,6 +1028,22 @@ class LanFirewallWidgetTests(unittest.TestCase):
         self.assertIs(window.editor.draft, draft)
         self.assertEqual(window.poll_generation, generation)
         self.assertEqual(window.notice_label.get_text(), _('LAN access is allowed.'))
+
+    def test_previous_permission_does_not_request_admin_without_explicit_recheck(self):
+        win = self.window
+        self.prepared['previously_allowed'] = True
+        with mock.patch.object(win, 'confirm', return_value=False) as confirm:
+            win.review_firewall(self.prepared)
+        self.assertIn(_('Previously allowed'), confirm.call_args.args[0])
+        self.assertIn('192.168.50.20', confirm.call_args.args[1])
+        self.model.grant_firewall.assert_not_called()
+        self.model.grant_firewall.return_value = dict(ok=True, already_allowed=True)
+        with mock.patch.object(win, 'confirm', return_value=True):
+            win.review_firewall(self.prepared)
+            pump(lambda: not win.busy)
+        self.assertIn(_('Already allowed'), win.notice_label.get_text())
+        self.model.grant_firewall.assert_called_once()
+        self.assertEqual(self.model.actions, [])
 
     def test_inactive_firewall_and_canceled_authentication_keep_state_and_drafts(self):
         window = self.window
@@ -1995,6 +2046,122 @@ class DeskHealthTests(unittest.TestCase):
             with self.assertRaises(OperationError):
                 self.health.reconnect(*args)
             self.assertEqual(run.call_count, 1)
+
+    def test_client_timeout_is_not_a_firewall_diagnosis_and_recovery_waits_for_input(self):
+        self.profile.update(hub=self.b, address='192.168.1.30:42420')
+        win = self.window()
+        status = self.model.data['status']
+        status.update(connection='connecting', reason='desk_timeout', desk=None, desk_failures=42)
+        win.update_status(self.model.poll())
+        self.assertIn('42', win.hero_description.get_text())
+        self.assertIn('Laptop', win.hero_title.get_text())
+        self.assertFalse(win.admit_button.get_visible())
+        self.assertNotIn(_('Allow a computer to join'), win.hero_description.get_text())
+        self.assertEqual(win.desks.network_label.get_text(), win.hero_description.get_text())
+        self.view.update(online=[self.a, self.b], displays={self.a: {}, self.b: {}})
+        status.update(connection='connected', reason=None, desk=self.view, desk_failures=0, capture_ready=False)
+        win.update_status(self.model.poll())
+        self.assertNotEqual(win.header_badge.get_text(), _('Reconnected'))
+        status.update(capture_ready=True)
+        win.update_status(self.model.poll())
+        self.assertEqual(win.header_badge.get_text(), _('Reconnected'))
+        status.update(local_unlocked=False)
+        win.update_status(self.model.poll())
+        self.assertNotEqual(win.header_badge.get_text(), _('Reconnected'))
+        self.assertEqual(self.model.actions, [])
+
+    def test_known_member_loss_keeps_other_devices_and_never_prompts_for_permissions(self):
+        win = self.window()
+        self.view.update(online=[self.a, self.b], displays={self.a: {}, self.b: {}})
+        self.model.data['status'].update(connection='connected', capture_ready=True)
+        win.update_status(self.model.poll())
+        self.view.update(online=[self.a], displays={self.a: {}})
+        self.model.data['status'].update(connection='waiting', capture_ready=False)
+        win.update_status(self.model.poll())
+        self.assertFalse(win.admit_button.get_visible())
+        self.assertTrue(win.firewall_button.get_sensitive())
+        self.assertIn('Laptop', win.hero_title.get_text())
+        self.assertEqual(win.header_badge.get_text(), _('Waiting for reconnection'))
+        self.assertTrue(win.details_button.get_visible())
+        self.assertFalse(win.toggle_button.get_style_context().has_class('suggested-action'))
+        self.model.network_info = mock.Mock(return_value=self.model.data['network'])
+        with mock.patch.object(Gtk.Dialog, 'run', return_value=Gtk.ResponseType.CLOSE) as modal, \
+                mock.patch.object(win, 'ask_lan_peer') as ask:
+            win.details_button.clicked()
+            pump(lambda: not win.busy)
+            modal.assert_called_once()
+            ask.assert_not_called()
+        self.assertEqual(self.model.actions, [])
+
+    def test_check_host_shows_live_lan_and_desk_port_without_switching(self):
+        self.profile.update(hub=self.b, address='192.168.1.30:42424')
+        win = self.window()
+        self.model.data['status'].update(connection='connecting', reason='desk_timeout',
+                                         desk=None, desk_failures=2)
+        win.update_status(self.model.poll())
+        self.model.network_info = mock.Mock(return_value=self.model.data['network'])
+        observed = []
+        def respond(dialog):
+            for line in dialog.get_content_area().get_children():
+                if isinstance(line, Gtk.Box):
+                    observed.extend(w.get_text() for w in line.get_children() if isinstance(w, Gtk.Label))
+            return Gtk.ResponseType.APPLY
+        with mock.patch.object(Gtk.Dialog, 'run', respond), mock.patch.object(win.desks, 'join_desk') as join:
+            win.details_button.clicked()
+            pump(lambda: not win.busy)
+            join.assert_called_once_with(check_address=True)
+        self.assertTrue({'42424', '192.168.1.30', '192.168.50.10'} <= set(observed))
+        self.assertEqual(read_private(self.path), self.raw)
+        self.assertEqual(self.model.actions, [])
+
+    def test_retry_explanations_are_distinct_and_cleared_on_identity_or_session_change(self):
+        self.profile.update(hub=self.b, address='192.168.1.30:42424')
+        win = self.window()
+        status = self.model.data['status']
+        reasons = ['desk_timeout', 'desk_network_down', 'desk_unreachable', 'desk_refused',
+                   'desk_interrupted', 'authentication_failed', 'protocol_mismatch', 'desk_mismatch',
+                   'desk_input_failed']
+        titles = set()
+        for reason in reasons:
+            status.update(connection='connecting', reason=reason, desk=None, desk_failures=3)
+            win.update_status(self.model.poll())
+            titles.add(win.hero_title.get_text())
+            self.assertNotIn(_('Allow a computer to join'), win.hero_description.get_text())
+            self.assertFalse(win.reconnect_button.get_visible())
+            if reason == 'desk_refused':
+                self.assertIn('42424', win.hero_description.get_text())
+        self.assertEqual(len(titles), len(reasons))
+        self.assertTrue(win.desk_progress.pending)
+        self.model.data['service']['MainPID'] = '124'
+        status.update(pid=124, desk_failures=0, reason=None)
+        win.update_status(self.model.poll())
+        self.assertFalse(win.desk_progress.pending)
+        self.assertEqual(self.model.actions, [])
+
+    def test_permission_is_not_connectivity_and_a_phone_can_still_be_offline(self):
+        win = self.window()
+        scoped = dict(fingerprint=self.b, desk=('Home', self.profile['address'], 123))
+        win.desk_progress.permission_checked(dict(scoped, desk=('Home', self.profile['address'], 122)))
+        self.assertFalse(win.desk_progress.approved)
+        win.desk_progress.permission_checked(scoped)
+        win.update_status(self.model.poll())
+        self.assertFalse(win.admit_button.get_visible())
+        self.assertNotEqual(win.header_badge.get_text(), _('Reconnected'))
+        self.view['screens'] = self.view['screens'] + [dict(self.view['screens'][0],
+            id='m-'+'a'*32, output='Android', label='Phone', x=3840)]
+        self.view.update(online=[self.a, self.b], displays={self.a: {}, self.b: {}})
+        self.model.data['status'].update(connection='connected', capture_ready=True)
+        win.update_status(self.model.poll())
+        self.assertFalse(win.desk_progress.approved)
+        self.view.update(online=[self.a], displays={self.a: {}})
+        win.update_status(self.model.poll())
+        self.view.update(online=[self.a, self.b], displays={self.a: {}, self.b: {}})
+        win.update_status(self.model.poll())
+        self.assertEqual(win.header_badge.get_text(), _('Partly online'))
+        self.assertIn('Phone', win.hero_title.get_text())
+        self.assertIn('desktop', win.hero_description.get_text())
+        self.assertNotIn(_('Desk reconnected. All devices are online.'), win.hero_description.get_text())
+        self.assertEqual(self.model.actions, [])
 
     def test_while_retrying_client_names_host_without_offering_local_reset(self):
         p = dict(self.profile, address='192.168.1.10:42420')

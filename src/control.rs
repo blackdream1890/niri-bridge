@@ -83,6 +83,8 @@ pub struct Snapshot {
     pub peer: Option<Desktop>,
     pub configuring: bool,
     pub capture_ready: bool,
+    /// Consecutive failed link attempts, local UI only. Reset on a verified view or lock.
+    pub desk_failures: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desk: Option<serde_json::Value>,
     pub safe_touchpad_release: bool,
@@ -104,6 +106,7 @@ impl Snapshot {
             peer: None,
             configuring: false,
             capture_ready: false,
+            desk_failures: 0,
             desk: None,
             safe_touchpad_release: true,
         }

@@ -89,10 +89,12 @@ class Window(Gtk.ApplicationWindow):
         self.poll_pending = False
         self.poll_generation = 0
         self.desk_health = desk_health.DeskHealth()
+        self.desk_progress = desk_health.DeskProgress()
         self.recovery = None
         self.recommended = None
         self.verifying = None
         self.verified_until = 0
+        self.permission_notice_until = 0
         self.updating = False
         self.settings_dirty = False
         self.layout_dirty = False
@@ -222,6 +224,8 @@ class Window(Gtk.ApplicationWindow):
         self.reconnect_button = button(_('Reconnect Wi-Fi'), self.reconnect_wifi, True, 'network-wireless-symbolic')
         self.preview_button = button(_('Preview desk'), self.preview_desk, True)
         self.admit_button = button(_('Allow a computer to join'), self.allow_desk_member)
+        self.details_button = button(_('Connection details'), self.desk_details, True)
+        actions.pack_start(self.details_button, False, False, 0)
         actions.pack_start(self.admit_button, False, False, 0)
         actions.pack_start(self.preview_button, False, False, 0)
         actions.pack_start(self.reconnect_button, False, False, 0)
@@ -579,6 +583,7 @@ class Window(Gtk.ApplicationWindow):
 
     def notice(self, message, error=False):
         self.verified_until = 0
+        self.permission_notice_until = 0
         self.notice_label.set_text(str(message))
         context = self.notice_box.get_style_context()
         (context.add_class if error else context.remove_class)('error')
@@ -778,6 +783,58 @@ class Window(Gtk.ApplicationWindow):
             target = selected(self.desks.document, self.recommended)
             self.desks.preview_host(target['hub'], *split_endpoint(target['address']))
 
+    def desk_details(self, *_unused):
+        key = self.desk_progress.key
+        if not key or self.busy:
+            return
+
+        def show(network):
+            self.notice_revealer.set_reveal_child(False)
+            if key != self.desk_progress.key or not self.details_button.get_visible():
+                return
+            profile = selected(self.desks.saved, self.desks.active)
+            hosting = profile['hub'] == self.desks.identity
+            address, port = split_endpoint(profile['address'])
+            dialog = Gtk.Dialog(title=_('Connection details'), modal=True, transient_for=self)
+            css(dialog, 'niri-bridge')
+            content = dialog.get_content_area()
+            content.set_spacing(10)
+            content.set_border_width(18)
+            content.pack_start(text(profile['name'], 'section-title'), False, False, 0)
+            for caption, value in (
+                (_('Host computer'), _('This computer') if hosting else
+                 self.paired_devices.get(profile['hub'], {}).get('name', _('Host computer'))),
+                (_('Host LAN address'), address if address != '0.0.0.0' else None),
+                (_('TCP port'), str(port)),
+                (_('Local address'), '\n'.join(a['address'] for a in network['addresses']) or '—'),
+            ):
+                if value is None:
+                    continue
+                line = box(False, 24)
+                line.pack_start(text(caption, 'muted'), False, False, 0)
+                label = text(value)
+                label.set_selectable(True)
+                label.set_max_width_chars(36)
+                line.pack_end(label, False, False, 0)
+                content.pack_start(line, False, False, 0)
+            dialog.add_button(_('Close'), Gtk.ResponseType.CLOSE)
+            if not self.desks.dirty and not self.settings_dirty:
+                if hosting and self.missing_computers():
+                    dialog.add_button(_('Address changed…'), Gtk.ResponseType.APPLY)
+                elif not hosting:
+                    dialog.add_button(_('Check host address…'), Gtk.ResponseType.APPLY)
+            dialog.show_all()
+            result = dialog.run()
+            dialog.destroy()
+            if (result == Gtk.ResponseType.APPLY and key == self.desk_progress.key
+                    and self.details_button.get_visible() and not self.busy):
+                if hosting:
+                    self.allow_desk_member(self.details_button)
+                else:
+                    self.desks.join_desk(check_address=True)
+
+        self.work(_('Reading connection details…'), self.model.network_info, show)
+
     def reconnect_wifi(self, *_unused):
         plan = self.recovery
         if not plan or self.busy:
@@ -844,6 +901,8 @@ class Window(Gtk.ApplicationWindow):
             title, description, badge = _('Review screen connections'), _('The computers have no matching screen connections. Open Screen connections to review both endpoints.'), _('Connections need review')
         elif status.get('reason') == 'desk_mismatch':
             title, description, badge = _('Different desks selected'), _('Check the devices on the host. On the other computers, open Screen connections and choose Join a desk.'), _('Check desk')
+        elif status.get('reason') == 'desk_input_failed':
+            title, description, badge = _('Input is unavailable'), _('Check the selected input devices and permissions in Preferences.'), _('Check input')
         elif status.get('reason') == 'protocol_mismatch':
             title, description, badge = _('Update both computers'), _('Install the same NiriBridge version on both computers.'), _('Version mismatch')
         elif connected:
@@ -864,35 +923,63 @@ class Window(Gtk.ApplicationWindow):
         self.recovery = None
         self.desks.network_message = ''
         self.recommended = None
+        profile = selected(self.desks.saved, self.desks.active) if self.desks.active else None
+        self.desk_progress.update(data, profile, self.desks.identity)
+        if self.permission_notice_until and GLib.get_monotonic_time() >= self.permission_notice_until:
+            self.notice_revealer.set_reveal_child(False)
+            self.permission_notice_until = 0
         if self.verified_until and (not connected or GLib.get_monotonic_time() >= self.verified_until
                                     or not self.desks.active or desk_health.screens_changed(status.get('desk'))):
             self.notice_revealer.set_reveal_child(False)
             self.verified_until = 0
         if self.desks.active:
             peer_name = self.desks.active
-            profile = selected(self.desks.saved, peer_name)
             view = (status or {}).get('desk') or {}
-            if active and status and status.get('reason') == 'desk_mismatch' and status.get('local_unlocked'):
+            if (active and status and status.get('local_unlocked') and status.get('reason')
+                    in ('desk_mismatch', 'authentication_failed', 'protocol_mismatch', 'desk_input_failed')):
                 self.desks.network_message = description
             if (active and status and status.get('local_unlocked') and role == 'local'
                     and not self.poll_data.get('unmanaged') and not status.get('configuring')
-                    and status.get('reason') in (None, 'connection_failed')):
+                    and status.get('reason') in desk_health.RETRY_REASONS):
                 event, wifi = data.get('desk_health', (None, None))
-                problem = desk_health.advice(profile, self.desks.identity, status, event)
+                problem = desk_health.advice(profile, self.desks.identity, status, event, self.desk_progress)
                 if problem:
                     title, description = problem
+                    failures = status.get('desk_failures', 0)
+                    if failures and status.get('connection') == 'connecting':
+                        badge, badge_class = _('Retrying'), 'waiting'
+                        description = _('Failed attempts · {count}   {message}').format(count=failures, message=description)
+                    elif self.desk_progress.pending - set(view.get('online', [])):
+                        badge, badge_class = _('Waiting for reconnection'), 'waiting'
+                    elif connected:
+                        badge, badge_class = _('Partly online'), 'waiting'
                     if event or not desk_health.screens_changed(view):
                         self.desks.network_message = description
                     if self.verified_until:
                         self.notice_revealer.set_reveal_child(False)
                         self.verified_until = 0
                     if event:
-                        badge, badge_class = _('Check network'), 'waiting'
+                        if not failures:
+                            badge, badge_class = _('Check network'), 'waiting'
                         if wifi:
                             self.recovery = event, wifi
                 else:
                     title = _('Sharing this desk') if connected else _('Waiting for desk devices')
                     description = _('Online devices · {count}').format(count=len(view.get('online', [])))
+                if connected and self.desk_progress.pending.intersection(view.get('online', [])) and not status.get('capture_ready'):
+                    badge, badge_class = _('Preparing input'), 'waiting'
+                    if not problem:
+                        title = _('Preparing input')
+                elif connected and self.desk_progress.restored and status.get('capture_ready'):
+                    names = [self.paired_devices[k]['name'] for k in sorted(self.desk_progress.restored)
+                             if k in self.paired_devices]
+                    if names:
+                        if problem:
+                            description = _('{device} reconnected. {message}').format(device=', '.join(names), message=description)
+                            self.desks.network_message = description
+                        else:
+                            title = _('Reconnected · {device}').format(device=', '.join(names))
+                            badge, badge_class = _('Reconnected'), ''
                 if self.verifying and self.verifying[0] == peer_name:
                     if connected and status.get('capture_ready') and not problem:
                         self.notice(_('Desk reconnected. All devices are online.'))
@@ -988,14 +1075,18 @@ class Window(Gtk.ApplicationWindow):
         self.preview_button.set_visible(bool(self.recommended))
         self.preview_button.set_sensitive(not self.busy and not self.desks.dirty)
         missing = self.missing_computers()
-        self.admit_button.set_visible(bool(missing) and not (
+        self.admit_button.set_visible(bool(missing.keys() - self.desk_progress.seen - self.desk_progress.approved) and not (
             self.recovery or self.recommended or can_release))
+        self.details_button.set_visible(bool(self.desk_progress.key and not (self.recovery or self.recommended
+            or can_release or self.admit_button.get_visible()) and (missing or (
+                status.get('connection') == 'connecting' and status.get('reason') in desk_health.RETRY_REASONS))))
+        self.details_button.set_sensitive(not self.busy)
         self.admit_button.set_sensitive(not self.busy and not self.settings_dirty and not self.desks.dirty)
         self.reconnect_button.set_visible(bool(self.recovery))
         self.reconnect_button.set_sensitive(not self.busy)
-        self.release_button.set_visible(not (self.recovery or self.recommended or self.admit_button.get_visible()) or can_release)
         primary = self.toggle_button.get_style_context()
-        repair = self.recovery or self.recommended or self.admit_button.get_visible()
+        repair = self.recovery or self.recommended or self.admit_button.get_visible() or self.details_button.get_visible()
+        self.release_button.set_visible(not repair or can_release)
         (primary.remove_class if repair else primary.add_class)('suggested-action')
         draft = self.editor.draft
         layout_error = draft.validation_error() if draft else None
@@ -1312,6 +1403,9 @@ class Window(Gtk.ApplicationWindow):
 
     def allow_desk_member(self, button):
         pending = self.missing_computers()
+        if button is self.admit_button:
+            pending = {k: name for k, name in pending.items()
+                       if k not in self.desk_progress.seen and k not in self.desk_progress.approved}
         if len(pending) == 1:
             self.prepare_member(next(iter(pending)))
         elif pending:
@@ -1366,10 +1460,24 @@ class Window(Gtk.ApplicationWindow):
             return
         plan = prepared['plan']
         description = _("{peer} → this computer {local}, TCP {port}\nNetwork interface: {interface}\n\nThe system will ask for administrator authentication. Only this LAN connection will be allowed. If sharing is already on, the computers may connect immediately.").format(**plan)
-        if not self.confirm(_("Allow LAN access for {computer}?").format(computer=prepared['name']), description, _("Allow LAN access")):
+        if prepared.get('previously_allowed'):
+            title = _('Previously allowed') + ' · ' + prepared['name']
+            description = _('{peer} → {local}, TCP {port} ({interface})\n\nThis address was allowed before. If the rule was removed, an administrator can check and restore it.').format(**plan)
+            if not self.confirm(title, description, _('Check and restore rule')):
+                self.notice(_('This address was allowed before. No changes made.'))
+                self.permission_notice_until = GLib.get_monotonic_time() + 6 * GLib.USEC_PER_SEC
+                return
+        elif not self.confirm(_("Allow LAN access for {computer}?").format(computer=prepared['name']), description, _("Allow LAN access")):
             return
+        def granted(result):
+            self.desk_progress.permission_checked(prepared)
+            if result.get('already_allowed'):
+                self.notice(_('Already allowed') + ' · ' + prepared['name'])
+            else:
+                self.notice(_("LAN access is allowed."))
+            self.permission_notice_until = GLib.get_monotonic_time() + 6 * GLib.USEC_PER_SEC
         self.work(_("Waiting for administrator authentication…"), lambda: self.model.grant_firewall(prepared),
-                  lambda _result: self.notice(_("LAN access is allowed.")), self.firewall_error)
+                  granted, self.firewall_error)
 
     def initialize(self, *_unused):
         name = self.setup_name.get_text().strip()

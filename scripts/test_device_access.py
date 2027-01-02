@@ -203,7 +203,8 @@ class FirewallAccessTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.state.stat().st_mode), 0o600)
         parsed = access.parse_firewall_rule(self.rules[0])
         self.assertEqual(access.firewall_key(parsed), access.firewall_key(plan))
-        second, _plan = self.install()
+        with patch.object(access, 'save_firewall_state', side_effect=AssertionError):
+            second, _plan = self.install()
         self.assertEqual(second, {'ok': True, 'already_allowed': True, 'managed': True})
         self.assertEqual(len(self.rules), 1)
         self.assertFalse(any(arguments[0] in ('modprobe', 'udevadm', 'setfacl') for arguments in self.calls))
