@@ -393,15 +393,35 @@ class Model:
             # Older helpers and unavailable LAN metadata must not prevent setup.
             return {'addresses': [], 'port': None}
 
-    def _firewall_context(self, revision, fingerprint):
+    def _firewall_context(self, revision, fingerprint, desk=None):
         view = self.manage('show', '--config', self.config)
-        if view.get('revision') != revision or (view.get('peer') or {}).get('fingerprint') != fingerprint:
+        if view.get('revision') != revision:
+            raise OperationError('settings_conflict')
+        if desk is not None:
+            from desk_health import waiting_members
+            from phone import read_private
+            try:
+                name, address, pid = desk
+                doc = json.loads(read_private(self.config.with_name('desks.json')))
+                profile, = (p for p in doc['profiles'] if p['name'] == doc['selected'])
+                peer, = (p for p in view['paired_devices'] if p['fingerprint'] == fingerprint)
+                me = view['identity']['fingerprint'].replace(':', '').lower()
+                data = self.poll()
+                status = data.get('status') or {}
+                if (profile['name'] != name or profile['address'] != address or status.get('pid') != pid
+                        or Path(status['config_path']).resolve() != self.config.resolve()
+                        or fingerprint not in waiting_members(data, profile, me)):
+                    raise ValueError
+                return peer['name'], split_endpoint(address)[1]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                raise OperationError('settings_conflict') from error
+        if (view.get('peer') or {}).get('fingerprint') != fingerprint:
             raise OperationError('settings_conflict')
         if view.get('settings', {}).get('connection', {}).get('mode') != 'listen':
             raise OperationError('firewall_listen_required')
         if not fingerprint:
             raise OperationError('peer_not_found')
-        return view
+        return view['peer']['name'], split_endpoint(view['settings']['connection']['address'])[1]
 
     @staticmethod
     def _check_firewall_plan(plan, peer, port):
@@ -414,14 +434,14 @@ class Model:
         if lan_peer_address(plan['peer']) != peer or lan_peer_address(plan['local']) == peer:
             raise OperationError('firewall_plan_invalid')
 
-    def prepare_firewall(self, peer, revision, fingerprint):
+    def prepare_firewall(self, peer, revision, fingerprint, desk=None):
         peer = lan_peer_address(peer)
-        view = self._firewall_context(revision, fingerprint)
-        port = split_endpoint(view['settings']['connection']['address'])[1]
+        name, port = self._firewall_context(revision, fingerprint, desk)
         with tempfile.TemporaryDirectory(prefix='niri-bridge-lan-plan-') as directory:
             path = Path(directory) / 'plan.json'
             reply = self._firewall_command(['/usr/bin/python3', self.helper, 'firewall-plan',
-                '--config', str(self.config), '--peer', peer, '--output', str(path)])
+                '--config', str(self.config), '--peer', peer, '--output', str(path),
+                *(['--desk', desk[0]] if desk else [])])
             try:
                 metadata = path.lstat()
                 if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077 or metadata.st_size > 16384:
@@ -434,10 +454,10 @@ class Model:
         digest = hashlib.sha256(raw).hexdigest()
         if reply.get('plan', plan) != plan or reply.get('sha256', digest) != digest:
             raise OperationError('firewall_plan_invalid')
-        self._firewall_context(revision, fingerprint)
+        self._firewall_context(revision, fingerprint, desk)
         return {'plan': plan, 'bytes': raw, 'sha256': digest, 'revision': revision,
                 'fingerprint': fingerprint, 'config': str(self.config.resolve()),
-                'name': view['peer']['name'], 'peer': peer}
+                'name': name, 'peer': peer, 'desk': desk}
 
     def grant_firewall(self, prepared):
         if prepared.get('config') != str(self.config.resolve()):
@@ -459,7 +479,9 @@ class Model:
             locked = True
             # Hold the Rust configuration edit lock throughout the administrator
             # prompt, so another managed edit cannot replace the reviewed peer.
-            view = self._firewall_context(prepared['revision'], prepared['fingerprint'])
+            name, port = self._firewall_context(prepared['revision'], prepared['fingerprint'], prepared.get('desk'))
+            if name != prepared['name']:
+                raise OperationError('settings_conflict')
             raw = prepared['bytes']
             try:
                 plan = json.loads(raw)
@@ -467,7 +489,7 @@ class Model:
                 raise OperationError('firewall_plan_invalid') from error
             if plan != prepared['plan'] or hashlib.sha256(raw).hexdigest() != prepared['sha256']:
                 raise OperationError('firewall_plan_invalid')
-            self._check_firewall_plan(plan, prepared['peer'], split_endpoint(view['settings']['connection']['address'])[1])
+            self._check_firewall_plan(plan, prepared['peer'], port)
             with tempfile.TemporaryDirectory(prefix='niri-bridge-lan-authorize-') as directory:
                 with tempfile.NamedTemporaryFile(dir=directory, suffix='.json') as file:
                     file.write(raw)

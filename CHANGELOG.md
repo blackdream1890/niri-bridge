@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.1
+
+- Offer a matching saved desk when a computer that used to host a desk is now alone on a different LAN. Read the current layout from the paired host before switching.
+- Prefer the matching host and port when joining. Ask users to choose when more than one host could apply.
+- Show the joining computer’s LAN address when a preview fails on a known subnet. Allow the host to review a narrow UFW rule for a missing invited computer, independently of the legacy pair selection.
+- Document per-app background restrictions for Android receivers. The signed Android 1.2.0 APK is unchanged.
+- Update zbus to 6.12.0 for RUSTSEC-2026-0752.
+
 ## 1.4.0
 
 - Choose the computers, phones and tablets to share with. Preview a saved arrangement or a new layout before starting. Switch between computers only, this computer with Android, or a custom selection.

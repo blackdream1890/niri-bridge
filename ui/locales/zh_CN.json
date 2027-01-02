@@ -528,5 +528,10 @@
   "A desk supports up to 12 computers and 8 Android devices.": "每个工作桌最多可选 12 台电脑和 8 台安卓设备。",
   "Start sharing on the selected host and include this computer. Both computers need the new desk preview feature.": "请在主机上勾选本机并开启共享。两端需要支持工作桌预览。",
   "The host could not be located. Enter its LAN address in Connection settings.": "未找到主机。请在“连接设置”中填入它的局域网地址。",
-  "Save and start sharing": "保存并开始共享"
+  "Save and start sharing": "保存并开始共享",
+  "Another desk matches this network": "有更适合当前网络的工作桌",
+  "Choose the computer hosting the desk": "请选择已开启工作桌的主机",
+  "Allow a computer to join": "允许电脑加入",
+  "Could not join {host}. Check that it selected this computer. If needed, on {host} open Overview → Allow a computer to join and enter {address}.": "未能加入 {host}。请先确认主机已勾选本机并开启共享。如果需要放行局域网连接，在 {host} 的“总览”点“允许电脑加入”，输入 {address}。",
+  "On {host}, check the desk members. If LAN access is needed, open Overview → Allow a computer to join and enter {address}.": "请在 {host} 核对工作桌成员。如需放行局域网连接，请在主机的“总览”点“允许电脑加入”，输入 {address}。"
 }

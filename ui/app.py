@@ -220,7 +220,9 @@ class Window(Gtk.ApplicationWindow):
         self.release_button = button(_("Return to this computer"), self.release_control, icon='go-home-symbolic')
         self.connection_button = button(_("Check connection"), lambda *_unused: self.navigate_connection(), icon='network-wired-symbolic')
         self.reconnect_button = button(_('Reconnect Wi-Fi'), self.reconnect_wifi, True, 'network-wireless-symbolic')
-        self.preview_button = button(_('Preview desk'), self.preview_desk)
+        self.preview_button = button(_('Preview desk'), self.preview_desk, True)
+        self.admit_button = button(_('Allow a computer to join'), self.allow_desk_member)
+        actions.pack_start(self.admit_button, False, False, 0)
         actions.pack_start(self.preview_button, False, False, 0)
         actions.pack_start(self.reconnect_button, False, False, 0)
         actions.pack_start(self.toggle_button, False, False, 0)
@@ -773,8 +775,8 @@ class Window(Gtk.ApplicationWindow):
     def preview_desk(self, *_unused):
         if (self.recommended and not self.desks.dirty and not self.busy
                 and selected(self.desks.document, self.recommended)):
-            self.navigate('layout')
-            self.desks.select(self.recommended)
+            target = selected(self.desks.document, self.recommended)
+            self.desks.preview_host(target['hub'], *split_endpoint(target['address']))
 
     def reconnect_wifi(self, *_unused):
         plan = self.recovery
@@ -910,6 +912,8 @@ class Window(Gtk.ApplicationWindow):
             if (data.get('recommend') and not self.desks.dirty and not self.recovery and not self.verifying
                     and desk_health.context_key(data, profile, self.desks.identity)):
                 self.recommended = data['recommend']
+                if profile['hub'] == self.desks.identity:
+                    title = _('Another desk matches this network')
                 description = _('The host address for “{desk}” matches this network. Preview before switching.').format(desk=self.recommended)
                 self.desks.network_message = description
         else:
@@ -983,11 +987,16 @@ class Window(Gtk.ApplicationWindow):
         self.connection_button.set_sensitive(not self.busy)
         self.preview_button.set_visible(bool(self.recommended))
         self.preview_button.set_sensitive(not self.busy and not self.desks.dirty)
+        missing = self.missing_computers()
+        self.admit_button.set_visible(bool(missing) and not (
+            self.recovery or self.recommended or can_release))
+        self.admit_button.set_sensitive(not self.busy and not self.settings_dirty and not self.desks.dirty)
         self.reconnect_button.set_visible(bool(self.recovery))
         self.reconnect_button.set_sensitive(not self.busy)
-        self.release_button.set_visible(not (self.recovery or self.recommended) or can_release)
+        self.release_button.set_visible(not (self.recovery or self.recommended or self.admit_button.get_visible()) or can_release)
         primary = self.toggle_button.get_style_context()
-        (primary.remove_class if self.recovery else primary.add_class)('suggested-action')
+        repair = self.recovery or self.recommended or self.admit_button.get_visible()
+        (primary.remove_class if repair else primary.add_class)('suggested-action')
         draft = self.editor.draft
         layout_error = draft.validation_error() if draft else None
         if draft and self.phone.active and overlap(self.phone.active, draft.local):
@@ -1013,8 +1022,10 @@ class Window(Gtk.ApplicationWindow):
         self.peer_switch.set_tooltip_text(_('Switch to pair mode in Screen connections first.') if self.desks.active else None)
         listening = self.connection_mode.get_active_id() == 'listen'
         saved_listening = bool(config and config['settings']['connection']['mode'] == 'listen')
-        self.firewall_box.set_visible(listening)
-        self.firewall_button.set_sensitive(bool(peer_management and saved_listening and config.get('peer') and not self.settings_dirty))
+        self.firewall_box.set_visible(bool(missing) if self.desks.active else listening)
+        can_allow = bool(missing and not self.desks.dirty) if self.desks.active else (
+            saved_listening and config.get('peer'))
+        self.firewall_button.set_sensitive(bool(peer_management and can_allow and not self.settings_dirty))
         if self.settings_dirty:
             self.firewall_hint.set_text(_("Save local settings before allowing LAN access."))
         elif not config or not config.get('peer'):
@@ -1292,9 +1303,46 @@ class Window(Gtk.ApplicationWindow):
     def firewall_error(self, error):
         self.notice(str(error), error.code not in ('firewall_inactive', 'firewall_cancelled'))
 
+    def missing_computers(self):
+        if not self.desks.active or self.desks.invalid:
+            return {}
+        profile = selected(self.desks.saved, self.desks.active)
+        missing = desk_health.waiting_members(self.poll_data, profile, self.desks.identity)
+        return {k: v['name'] for k, v in self.paired_devices.items() if k in missing}
+
+    def allow_desk_member(self, button):
+        pending = self.missing_computers()
+        if len(pending) == 1:
+            self.prepare_member(next(iter(pending)))
+        elif pending:
+            menu = Gtk.Menu()
+            for key, name in pending.items():
+                item = Gtk.MenuItem(label=name)
+                item.connect('activate', lambda _, k=key: self.prepare_member(k))
+                menu.append(item)
+            menu.show_all()
+            menu.popup_at_widget(button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+
+    def prepare_member(self, key):
+        pending = self.missing_computers()
+        if key not in pending or self.busy or self.desks.dirty or self.settings_dirty:
+            return
+        profile = selected(self.desks.saved, self.desks.active)
+        revision = self.info['config']['revision']
+        scope = (profile['name'], profile['address'], self.poll_data['status']['pid'])
+        peer = self.ask_lan_peer(pending[key])
+        if peer is None or self.busy or self.desks.dirty or self.settings_dirty:
+            return
+        self.work(_("Checking LAN connection permission…"),
+                  lambda: self.model.prepare_firewall(peer, revision, key, scope),
+                  self.review_firewall, self.firewall_error)
+
     def allow_lan_connection(self, *_unused):
         config = self.info.get('config') if self.info else None
         if self.busy:
+            return
+        if self.desks.active:
+            self.allow_desk_member(self.firewall_button)
             return
         if self.settings_dirty:
             self.notice(_("Save local settings before allowing LAN access."), True)

@@ -11,7 +11,7 @@ from gi.repository import Gtk
 
 from canvas import ScreenCanvas, rounded
 import desk_choices as choices
-from desk_health import captions, screens_changed
+from desk_health import captions, screens_changed, local_for_host, local_networks
 from i18n import _
 from model import OperationError, lan_peer_address, phone_peer, split_endpoint
 from phone import combo, read_private, row, save_private
@@ -452,6 +452,7 @@ class DeskPanel:
         self.reconnect = action(_('Reconnect Wi-Fi'), window.reconnect_wifi)
         self.reconnect.get_style_context().add_class('suggested-action')
         self.preview = action(_('Preview desk'), window.preview_desk)
+        self.preview.get_style_context().add_class('suggested-action')
         self.network_row = row(self.network_label, self.reconnect, self.preview)
         page.pack_start(self.network_row, False, False, 0)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -922,15 +923,28 @@ class DeskPanel:
         address = entry('', _('Host LAN address'))
         port = Gtk.SpinButton.new_with_range(1024, 65535, 1)
         port.get_accessible().set_name(_('TCP port'))
-        known = host_addresses(self.saved['profiles'], self.identity, None)
+        preferred = self.draft if self.draft and self.draft['hub'] != self.identity else None
+        if win.recommended and self.choice == self.active:
+            preferred = selected(self.saved, win.recommended)
+        known = host_addresses(self.saved['profiles'], self.identity, preferred)
+        candidates = set(known) & win.paired_devices.keys()
+        if not candidates and self.draft:
+            candidates = set(self.draft['members']) & win.paired_devices.keys()
+        if not candidates:
+            candidates = set(win.paired_devices)
+        preview = dialog.get_widget_for_response(Gtk.ResponseType.OK)
         def changed(*_args):
             addr, number = known.get(host.get_active_id(), ('', 42420))
             address.set_text(addr)
             port.set_value(number)
+            preview.set_sensitive(host.get_active_id() in win.paired_devices)
         host.connect('changed', changed)
-        if self.draft and self.draft['hub'] in win.paired_devices:
-            host.set_active_id(self.draft['hub'])
+        if preferred and preferred['hub'] in candidates:
+            host.set_active_id(preferred['hub'])
+        elif len(candidates) == 1:
+            host.set_active_id(next(iter(candidates)))
         else:
+            host.prepend('', _('Choose the computer hosting the desk'))
             host.set_active(0)
         area.pack_start(row(_('Host computer'), host), False, False, 0)
         advanced = Gtk.Expander(label=_('Connection settings'))
@@ -942,27 +956,49 @@ class DeskPanel:
         dialog.show_all()
         while dialog.run() == Gtk.ResponseType.OK:
             key = host.get_active_id()
+            if key not in win.paired_devices:
+                break
             try:
                 ip = lan_peer_address(address.get_text()) if address.get_text().strip() else ''
             except OperationError as exc:
                 warning.set_text(str(exc))
                 continue
-            number = port.get_value_as_int()
-            def show(profile):
-                try:
-                    if self.dirty or profile['hub'] != key or profile['android']:
-                        raise ValueError
-                    self.stage(profile)
-                    win.notice_revealer.set_reveal_child(False)
-                except (KeyError, ValueError, TypeError, OperationError) as exc:
-                    win.notice(str(exc) if isinstance(exc, (ValueError, OperationError)) and str(exc)
-                               else _('Check the desk devices and addresses.'), True)
-            def load():
-                return win.model.manage('preview-desk', '--config', win.model.config, '--hub', key,
-                                        '--address', ip, '--port', number)
-            win.work(_('Reading the host’s desk…'), load, show)
+            self.preview_host(key, ip, port.get_value_as_int())
             break
         dialog.destroy()
+
+    def preview_host(self, key, ip, number):
+        win = self.window
+        if self.dirty or self.invalid or win.busy or key not in win.paired_devices:
+            return
+        host = win.paired_devices[key]['name']
+        config = win.model.config
+        def show(result):
+            profile, local = result
+            if local:
+                win.notice(_('Could not join {host}. Check that it selected this computer. If needed, on {host} open Overview → Allow a computer to join and enter {address}.').format(
+                    host=host, address=local), True)
+                return
+            try:
+                if (self.dirty or config != win.model.config or key not in win.paired_devices
+                        or profile['hub'] != key or profile['android']):
+                    raise ValueError
+                self.stage(profile)
+                win.notice_revealer.set_reveal_child(False)
+            except (KeyError, ValueError, TypeError, OperationError) as exc:
+                win.notice(str(exc) if isinstance(exc, (ValueError, OperationError)) and str(exc)
+                           else _('Check the desk devices and addresses.'), True)
+        def load():
+            try:
+                return win.model.manage('preview-desk', '--config', config, '--hub', key,
+                                        '--address', ip, '--port', number), None
+            except OperationError as exc:
+                if exc.code == 'desk_preview_failed' and ip:
+                    local = local_for_host(ip, local_networks())
+                    if local:
+                        return None, local
+                raise
+        win.work(_('Reading the host’s desk…'), load, show)
 
     def edit(self, new):
         win = self.window

@@ -6,6 +6,12 @@ Open **Screen connections**. Select a saved desk, check the preview and choose *
 
 Check **Overview** or **Screen connections**. For a paused desk, choose **Start sharing** to reuse the saved pairing and layout. If only Android is offline, unlock that device and start LAN sharing there.
 
+If the phone repeatedly disconnects after switching apps, check background limits for NiriBridge. On some Honor devices, go to **Settings → Apps → App launch**, find NiriBridge, switch to manual management and enable **Run in background**. Auto-launch and launch by other apps are optional. Keep the change specific to NiriBridge. Screen-off and lock still end sharing.
+
+If two computers are waiting for members, check their desk names. Select devices on one host and use **Join a desk** on the others. When several hosts are possible, select the one already sharing the intended desk.
+
+If only one computer cannot join, check that the host invited it. If UFW needs a rule, on the host open **Overview → Allow a computer to join**. Choose the missing computer and enter its LAN address. Review the source, local address, interface and port before authorizing. Retry from the joining computer. Pairing is unchanged.
+
 If attempts to connect go unanswered, check the host named in the message. When incoming requests repeatedly stall, the host checks which network interface is involved. For a direct Wi-Fi link managed by NetworkManager, choose **Reconnect Wi-Fi** on the host. Confirming may briefly interrupt other applications on that computer. NiriBridge checks device availability and input readiness again after reconnecting.
 
 This check reads local connection state without scanning the LAN. It never resets a network automatically. If the button is unavailable, use system settings to reconnect to the current network.
@@ -13,6 +19,8 @@ This check reads local connection state without scanning the LAN. It never reset
 ## Moving between networks
 
 On a joining computer, **Preview desk** appears when the selected host is outside the local subnet and one other saved desk of the same computer count matches. This is a suggestion. It neither joins the desk nor grants access. Confirm the preview with **Switch and start sharing**. If the host is unavailable, input returns to the local computer. Select a separately saved desk to use another host.
+
+An idle host with only itself online can also suggest a single matching saved desk on another host with exactly the same computers and Android screens. Open the preview to read the current layout from that paired host before switching.
 
 When the saved address stops responding, an active desk can look up the paired host’s name ending in `.local` through Avahi. This requires the paired name to match the computer’s local hostname. It works only on the original directly attached private IPv4 subnet. The new address must be unique. Both computers need version 1.3 or later for this fallback. The host must still prove its identity and accept the original desk name and membership. No address or firewall setting is overwritten. If multicast is blocked, the host moved to another subnet, or an Android address changed, update the address under **Edit**.
 

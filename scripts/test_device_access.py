@@ -110,6 +110,18 @@ class FirewallAccessTests(unittest.TestCase):
             function(*args)
         self.assertEqual(error.exception.code, code)
 
+    def test_desk_plan_checks_selection_and_uses_desk_listener_not_pair_mode(self):
+        self.config.write_text('[connection]\nmode = "connect"\naddress = "192.168.1.30:42420"\n')
+        target = self.folder / 'plan.json'
+        profile = dict(name='Office', address='0.0.0.0:43888')
+        self.config.with_name('desks.json').write_text(json.dumps(dict(selected='Office', profiles=[profile])))
+        args = self.config, target, '192.168.1.20'
+        self.assert_code('firewall_listen_required', access.firewall_plan, *args, 'Home')
+        self.assert_code('firewall_listen_required', access.firewall_plan, *args)
+        plan = access.firewall_plan(*args, 'Office')['plan']
+        self.assertEqual((plan['local'], plan['port']), (self.local, 43888))
+        self.assertEqual(self.rules, [])
+
     def test_reviewed_plan_uses_actual_port_route_and_private_permissions(self):
         path, digest, plan = self.prepare()
         self.assertEqual(plan, {'version': 1, 'kind': 'lan-firewall', 'peer': '192.168.1.20',

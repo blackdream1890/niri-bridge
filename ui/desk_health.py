@@ -79,6 +79,21 @@ def context_key(data, profile, identity):
             tuple(sorted(profile['members'])), pid, status.get('config_path'))
 
 
+def waiting_members(data, profile, identity):
+    """Only missing, invited computers on this running host, never an IP guess."""
+    status = data.get('status') or {}
+    view = status.get('desk') or {}
+    service = data.get('service', {})
+    pid = status.get('pid')
+    if (not profile or profile['hub'] != identity or data.get('unmanaged')
+            or status.get('peer_name') != profile['name'] or not status.get('local_unlocked')
+            or status.get('configuring') or status.get('reason') or status.get('role') != 'local'
+            or service.get('ActiveState') != 'active' or type(pid) is not int or pid <= 0
+            or str(pid) != service.get('MainPID') or identity not in view.get('online', [])):
+        return set()
+    return set(profile['members']) - set(view.get('displays', {})) - set(view['online'])
+
+
 def incident(data, profile, identity):
     key = context_key(data, profile, identity)
     if not key:
@@ -141,17 +156,32 @@ def local_networks():
         return set()
 
 
+def local_for_host(address, interfaces):
+    """Only show an address if one physical LAN can reach this saved host."""
+    if not address:
+        return None
+    host = ipaddress.IPv4Address(address)
+    matches = [i.ip for i in interfaces if host in i.network
+               and host not in (i.network.network_address, i.network.broadcast_address)]
+    if len(matches) == 1 and all(host != i.ip for i in interfaces):
+        return str(matches[0])
+    return None
+
+
 def suggestion(profiles, current, me, interfaces):
     # A subnet match can suggest a preview, never establish identity or start sharing.
     def match(p):
-        host = ipaddress.IPv4Address(split_endpoint(p['address'])[0])
-        return host not in {i.ip for i in interfaces} and sum(
-            host in i.network and host not in (i.network.network_address, i.network.broadcast_address)
-            for i in interfaces) == 1
-    if not current or current['hub'] == me or match(current):
+        return local_for_host(split_endpoint(p['address'])[0], interfaces)
+    if not current or (current['hub'] != me and match(current)):
         return None
     matches = [p for p in profiles if me in p['members'] and p['hub'] != me and match(p)
                and len(p['members']) == len(current['members'])]
+    if current['hub'] == me:
+        # A travelling host may become a member. Never suggest adding a
+        # different computer or Android receiver just because counts match.
+        roster = {s['id'] for s in current['screens']}
+        matches = [p for p in matches if set(p['members']) == set(current['members'])
+                   and {s['id'] for s in p['screens']} == roster]
     return matches[0]['name'] if len(matches) == 1 else None
 
 
@@ -180,8 +210,14 @@ class DeskHealth:
         self.next_network_check = 0
 
     def preview(self, data, profiles, profile, identity):
-        if not context_key(data, profile, identity) or identity == profile['hub']:
+        if not context_key(data, profile, identity):
             return None
+        if identity == profile['hub']:
+            status = data['status']
+            view = status['desk']
+            if (status.get('connection') != 'waiting' or set(view.get('online', [])) != {identity}
+                    or any(item[0] != 'offline' for item in view.get('phones', {}).values())):
+                return None
         now = time.monotonic()
         if now >= self.next_network_check:
             self.networks = local_networks()
@@ -242,7 +278,8 @@ def advice(profile, me, status, event):
                 _('The sender is not yet verified. Check sharing on the other computer before reconnecting this network.'))
     if event:
         return (_('No reply from {host}').format(host=host),
-                _('Open Overview on {host} to check its network. This computer will retry automatically.').format(host=host))
+                _('On {host}, check the desk members. If LAN access is needed, open Overview → Allow a computer to join and enter {address}.').format(
+                    host=host, address=event.local))
     if not view and me == profile['hub']:
         return _('Waiting for desk devices'), _('Checking the local session and input devices…')
     if not view:

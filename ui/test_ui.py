@@ -711,6 +711,33 @@ class LanFirewallModelTests(unittest.TestCase):
     def prepare(self):
         return self.model.prepare_firewall(self.plan['peer'], self.view['revision'], self.view['peer']['fingerprint'])
 
+    def test_desk_grant_checks_missing_member_instead_of_the_legacy_peer(self):
+        from phone import save_private
+        me = self.view['identity']['fingerprint']
+        target = self.view['paired_devices'][1]
+        key = target['fingerprint']
+        self.view['settings']['connection'] = dict(mode='connect', address='10.0.0.3:42420')
+        profile = dict(name='Work', hub=me, members=[me, key], address='0.0.0.0:43111')
+        scope = ('Work', profile['address'], 123)
+        save_private(self.model.config.with_name('desks.json'), None,
+                     dict(selected='Work', profiles=[profile]))
+        status = dict(local_unlocked=True, role='local', pid=123, peer_name='Work',
+                      config_path=str(self.model.config), desk=dict(online=[me], displays={me: {}}))
+        self.model.poll = mock.Mock(return_value=dict(service=dict(ActiveState='active', MainPID='123'),
+                                                      status=status))
+        args = self.plan['peer'], self.view['revision']
+        with self.assertRaises(OperationError):
+            self.model.prepare_firewall(*args, self.view['peer']['fingerprint'], scope)
+        prepared = self.model.prepare_firewall(*args, key, scope)
+        self.assertEqual(prepared['name'], target['name'])
+        self.assertEqual(self.calls[-1][-2:], ['--desk', 'Work'])
+        for field, value in [('local_unlocked', False), ('role', 'sending'), ('pid', 234),
+                             ('desk', dict(online=[me, key])), ('peer_name', 'Home')]:
+            with mock.patch.dict(status, {field: value}), self.assertRaises(OperationError):
+                self.model.grant_firewall(prepared)
+        self.assertFalse(any(call[0] == 'pkexec' for call in self.calls))
+        self.assertTrue(self.model.grant_firewall(prepared)['ok'])
+
     def test_plan_and_privilege_bind_exact_bytes_port_and_digest_without_service_changes(self):
         prepared = self.prepare()
         self.assertEqual(len(self.calls), 1)
@@ -1719,6 +1746,97 @@ class DeskHealthTests(unittest.TestCase):
         self.assertIsNone(suggest([home], old, self.b, set()))
         self.assertIsNone(suggest([home], old, self.a, nets))
         self.assertEqual(self.model.actions, [])
+
+    def test_idle_host_can_follow_matching_desk_without_disrupting_an_active_one(self):
+        net = {self.health.ipaddress.IPv4Interface('192.168.1.20/24')}
+        p = self.profile
+        office = dict(p, name='Office', hub=self.b, address='192.168.1.10:42420')
+        monitor = self.health.DeskHealth()
+        with mock.patch('desk_health.local_networks', return_value=net):
+            data = self.model.poll()
+            self.assertEqual(monitor.preview(data, [p, office], p, self.a), 'Office')
+            for changes in [dict(online=[self.a, self.b]), dict(phones={'m': ('ready', 800, 1200)}),
+                            dict(phones={'m': ('pairing', 0, 0)})]:
+                state = dict(data, status=dict(data['status'], desk=dict(self.view, **changes)))
+                self.assertIsNone(monitor.preview(state, [p, office], p, self.a))
+            other = dict(office, name='Other')
+            self.assertIsNone(monitor.preview(data, [p, office, other], p, self.a))
+            extra = dict(office, screens=office['screens'] + [dict(id='m-extra')])
+            self.assertIsNone(monitor.preview(data, [p, extra], p, self.a))
+            self.assertIsNone(self.health.local_for_host('192.168.1.10', net | {
+                self.health.ipaddress.IPv4Interface('192.168.1.21/24')}))
+        self.assertEqual(self.model.actions, [])
+
+    def test_recommended_preview_reads_fresh_host_geometry_and_shows_local_address_on_failure(self):
+        win = self.window()
+        target = dict(self.profile, name='Office', hub=self.b, address='192.168.1.10:42421')
+        win.desks.saved['profiles'].append(target)
+        win.desks.discard()
+        win.update_status(dict(self.model.poll(), recommend='Office'))
+        self.assertTrue(win.preview_button.get_visible())
+        self.assertTrue(win.preview_button.get_style_context().has_class('suggested-action'))
+        self.assertFalse(win.toggle_button.get_style_context().has_class('suggested-action'))
+        self.assertFalse(win.admit_button.get_visible())
+        self.model.manage = mock.Mock(side_effect=OperationError('desk_preview_failed'))
+        with mock.patch('desk.local_networks', return_value={self.health.ipaddress.IPv4Interface('192.168.1.20/24')}):
+            win.preview_button.clicked()
+            pump(lambda: not win.busy)
+        self.assertIn('192.168.1.20', win.notice_label.get_text())
+        self.assertEqual(win.desks.choice, 'Home')
+        fresh = dict(target, screens=[dict(s, y=450) for s in target['screens']])
+        self.model.manage = mock.Mock(return_value=fresh)
+        win.update_status(dict(self.model.poll(), recommend='Office'))
+        win.preview_button.clicked()
+        pump(lambda: not win.busy)
+        self.assertEqual(self.model.manage.call_args.args[-4:], ('--address', '192.168.1.10', '--port', 42421))
+        self.assertEqual(win.desks.draft, fresh)
+        self.assertEqual(self.model.actions, [])
+        self.assertEqual(read_private(self.path), self.raw)
+
+    def test_host_only_offers_access_for_the_missing_member(self):
+        other = self.model.data['config']['paired_devices'][1]
+        self.profile['members'].append(other['fingerprint'])
+        self.profile['screens'].append(dict(self.profile['screens'][0], id=other['fingerprint'], x=3840))
+        self.view['displays'][self.b] = {}
+        self.view['online'].append(self.b)
+        win = self.window()
+        self.assertEqual(win.missing_computers(), {other['fingerprint']: other['name']})
+        self.assertTrue(win.admit_button.get_visible())
+        with mock.patch.object(win, 'ask_lan_peer', return_value=None) as ask:
+            win.admit_button.clicked()
+            ask.assert_called_once_with(other['name'])
+            ask.reset_mock()
+            self.assertTrue(win.firewall_button.get_sensitive())
+            win.firewall_button.clicked()
+            ask.assert_called_once_with(other['name'])
+        self.model.data['status']['local_unlocked'] = False
+        win.update_status(self.model.poll())
+        self.assertFalse(win.admit_button.get_visible())
+        self.assertEqual(self.model.actions, [])
+
+    def test_join_defaults_to_matching_host_not_first_pair_or_ambiguous_member(self):
+        invited = self.model.data['config']['paired_devices'][1]['fingerprint']
+        self.profile['members'].append(invited)
+        self.profile['screens'].append(dict(self.profile['screens'][0], id=invited, x=3840))
+        win = self.window()
+        proposal = dict(self.profile, name='Office', hub=invited, address='192.168.1.10:42429')
+        self.model.manage = mock.Mock(return_value=proposal)
+        def ambiguous(dialog):
+            self.assertFalse(dialog.get_widget_for_response(Gtk.ResponseType.OK).get_sensitive())
+            return Gtk.ResponseType.CANCEL
+        with mock.patch.object(Gtk.Dialog, 'run', ambiguous):
+            win.desks.join_desk()
+        self.model.manage.assert_not_called()
+        win.desks.saved['profiles'].extend([proposal, dict(proposal, name='Other', address='10.0.0.1:42345')])
+        win.desks.discard()
+        win.update_status(dict(self.model.poll(), recommend='Office'))
+        with mock.patch.object(Gtk.Dialog, 'run', return_value=Gtk.ResponseType.OK):
+            win.desks.join_desk()
+        pump(lambda: not win.busy)
+        self.assertEqual(self.model.manage.call_args.args[-6:],
+                         ('--hub', invited, '--address', '192.168.1.10', '--port', 42429))
+        self.assertEqual(win.desks.choice, 'Office')
+        self.assertEqual(read_private(self.path), self.raw)
 
     def test_editor_restores_host_port_together_with_address(self):
         from desk import host_addresses

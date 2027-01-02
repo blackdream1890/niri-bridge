@@ -126,15 +126,22 @@ def firewall_route(peer):
         raise FirewallError('firewall_route_changed') from cause
 
 
-def firewall_plan(config, destination, peer):
+def firewall_plan(config, destination, peer, desk=None):
     try:
-        settings = tomllib.loads(Path(config).read_text())
-        connection = settings['connection']
+        if desk is None:
+            connection = tomllib.loads(Path(config).read_text())['connection']
+        else:
+            # Desk mode uses its own listener, independent of legacy pair mode.
+            doc = json.loads(read_firewall_file(Path(config).with_name('desks.json'), 65536))
+            if not desk or doc['selected'] != desk:
+                raise ValueError()
+            profile, = (p for p in doc['profiles'] if p['name'] == desk)
+            connection = {'mode': 'listen', 'address': profile['address']}
         host, port = connection['address'].rsplit(':', 1)
         address = ipaddress.ip_address(host)
         if connection['mode'] != 'listen' or address.version != 4 or not 1 <= int(port) <= 65535:
             raise ValueError()
-    except (KeyError, TypeError, ValueError) as cause:
+    except (KeyError, TypeError, ValueError, AttributeError) as cause:
         raise FirewallError('firewall_listen_required') from cause
     interface, local, addresses = firewall_route(peer)
     if not address.is_unspecified:
@@ -647,6 +654,7 @@ def main():
     firewall_prepare = sub.add_parser('firewall-plan')
     firewall_prepare.add_argument('--config', required=True)
     firewall_prepare.add_argument('--peer', required=True)
+    firewall_prepare.add_argument('--desk')
     firewall_prepare.add_argument('--output', required=True)
     for action in ('firewall-install', 'firewall-remove'):
         firewall_apply = sub.add_parser(action)
@@ -663,7 +671,7 @@ def main():
         elif args.action == 'network-info':
             print(json.dumps(network_info(args.config)))
         elif args.action == 'firewall-plan':
-            print(json.dumps(firewall_plan(args.config, args.output, args.peer)))
+            print(json.dumps(firewall_plan(args.config, args.output, args.peer, args.desk)))
         elif args.action == 'firewall-install':
             print(json.dumps(firewall_install(args.plan, args.sha256)))
         elif args.action == 'firewall-remove':
